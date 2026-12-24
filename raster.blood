@@ -106,6 +106,7 @@ pub fn default_gstate(clip_w: f64, clip_h: f64) -> GState {
 pub struct Pixmap {
     pub width: u64,
     pub height: u64,
+    pub channels: u64,
     pub rgb: Vec<u8>,
 }
 
@@ -117,7 +118,18 @@ pub fn pixmap_white(width: u64, height: u64) -> Pixmap {
         rgb.push(255)
         i = i + 1
     }
-    Pixmap { width: width, height: height, rgb: rgb }
+    Pixmap { width: width, height: height, channels: 3, rgb: rgb }
+}
+
+pub fn pixmap_white_rgba(width: u64, height: u64) -> Pixmap {
+    let n = width * height * 4
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        rgba.push(255)
+        i = i + 1
+    }
+    Pixmap { width: width, height: height, channels: 4, rgb: rgba }
 }
 
 fn clamp01(x: f64) -> f64 {
@@ -131,7 +143,8 @@ fn blend_pixel_clipped(mut pm: Pixmap, x: u64, y: u64, col: Color, alpha: f64, c
     if xf < clip.x0 || xf > clip.x1 || yf < clip.y0 || yf > clip.y1 { return () }
     let a = clamp01(alpha)
     let inv = 1.0 - a
-    let idx = (y * pm.width + x) * 3
+    let ch = pm.channels
+    let idx = (y * pm.width + x) * ch
     let dr = pm.rgb[idx].to_f64() / 255.0
     let dg = pm.rgb[idx + 1].to_f64() / 255.0
     let db = pm.rgb[idx + 2].to_f64() / 255.0
@@ -141,6 +154,7 @@ fn blend_pixel_clipped(mut pm: Pixmap, x: u64, y: u64, col: Color, alpha: f64, c
     pm.rgb[idx] = rr.to_u8()
     pm.rgb[idx + 1] = rg.to_u8()
     pm.rgb[idx + 2] = rb.to_u8()
+    if ch == 4 { pm.rgb[idx + 3] = 255 }
 }
 
 // Fast path for axis-aligned rectangle fills (common in forms, tables, and borders).
@@ -170,6 +184,7 @@ fn fill_rect_fast(mut pm: Pixmap, rx0: f64, ry0: f64, rx1: f64, ry1: f64, col: C
     let sg = col.g * a * 255.0
     let sb = col.b * a * 255.0
     let pw = pm.width
+    let ch = pm.channels
     let y = y0
     while y < y1 && y < pm.height {
         let row = y * pw
@@ -179,22 +194,24 @@ fn fill_rect_fast(mut pm: Pixmap, rx0: f64, ry0: f64, rx1: f64, ry1: f64, col: C
             let cb = (clamp01(col.b) * 255.0 + 0.5).to_u8()
             let x = x0
             while x < x1 && x < pw {
-                let idx = (row + x) * 3
+                let idx = (row + x) * ch
                 pm.rgb[idx] = cr
                 pm.rgb[idx + 1] = cg
                 pm.rgb[idx + 2] = cb
+                if ch == 4 { pm.rgb[idx + 3] = 255 }
                 x = x + 1
             }
         } else {
             let x = x0
             while x < x1 && x < pw {
-                let idx = (row + x) * 3
+                let idx = (row + x) * ch
                 let rr = sr + pm.rgb[idx].to_f64() * inv + 0.5
                 let rg = sg + pm.rgb[idx + 1].to_f64() * inv + 0.5
                 let rb = sb + pm.rgb[idx + 2].to_f64() * inv + 0.5
                 pm.rgb[idx] = (if rr > 255.0 { 255.0 } else { rr }).to_u8()
                 pm.rgb[idx + 1] = (if rg > 255.0 { 255.0 } else { rg }).to_u8()
                 pm.rgb[idx + 2] = (if rb > 255.0 { 255.0 } else { rb }).to_u8()
+                if ch == 4 { pm.rgb[idx + 3] = 255 }
                 x = x + 1
             }
         }
@@ -1446,7 +1463,7 @@ pub fn page_size_pt(doc: PdfDoc, page_index: u64) -> (f64, f64) fails { PdfError
     if rot == 90 || rot == 270 { (h, w) } else { (w, h) }
 }
 
-pub fn render_page_tile_to_pixmap(
+fn render_page_tile_impl(
     doc: PdfDoc,
     page_index: u64,
     dpi: f64,
@@ -1454,6 +1471,7 @@ pub fn render_page_tile_to_pixmap(
     tile_y: u64,
     tile_w: u64,
     tile_h: u64,
+    rgba: bool,
 ) -> Pixmap fails { PdfError } {
     let pages = get_page_refs(doc)?
     if page_index >= pages.len() {
@@ -1466,7 +1484,7 @@ pub fn render_page_tile_to_pixmap(
     }
     let (mb_x0, mb_y0, mb_x1, mb_y1, rot) = page_box_and_rotate(doc, pd)?
     let scale = dpi / 72.0
-    let pm = pixmap_white(tile_w, tile_h)
+    let pm = if rgba { pixmap_white_rgba(tile_w, tile_h) } else { pixmap_white(tile_w, tile_h) }
     let base_vp = Mat {
         a: scale,
         b: 0.0,
@@ -1500,6 +1518,38 @@ pub fn render_page_tile_to_pixmap(
     let init_gs = default_gstate(tile_w.to_f64(), tile_h.to_f64())
     execute_content_stream(doc, mut pm, content, init_gs, fonts, gs_list, xobjs, mut cache, viewport, 0)?
     pm
+}
+
+pub fn render_page_tile_to_pixmap(
+    doc: PdfDoc,
+    page_index: u64,
+    dpi: f64,
+    tile_x: u64,
+    tile_y: u64,
+    tile_w: u64,
+    tile_h: u64,
+) -> Pixmap fails { PdfError } {
+    render_page_tile_impl(doc, page_index, dpi, tile_x, tile_y, tile_w, tile_h, false)?
+}
+
+pub fn render_page_tile_to_rgba(
+    doc: PdfDoc,
+    page_index: u64,
+    dpi: f64,
+    tile_x: u64,
+    tile_y: u64,
+    tile_w: u64,
+    tile_h: u64,
+) -> Pixmap fails { PdfError } {
+    render_page_tile_impl(doc, page_index, dpi, tile_x, tile_y, tile_w, tile_h, true)?
+}
+
+pub fn render_page_to_rgba(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fails { PdfError } {
+    let (w_pt, h_pt) = page_size_pt(doc, page_index)?
+    let scale = dpi / 72.0
+    let pw = (w_pt * scale + 0.5).to_u64()
+    let ph = (h_pt * scale + 0.5).to_u64()
+    render_page_tile_impl(doc, page_index, dpi, 0, 0, pw, ph, true)?
 }
 
 pub fn render_page_to_pixmap(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fails { PdfError } {
@@ -1561,13 +1611,14 @@ pub fn session_render_tile(
     tile_w: u64,
     tile_h: u64,
 ) -> Pixmap fails { PdfError } {
-    let key = "${page_index}:${dpi}:${tile_x}:${tile_y}:${tile_w}:${tile_h}"
+    let key = "rgb:${page_index}:${dpi}:${tile_x}:${tile_y}:${tile_w}:${tile_h}"
     let i: u64 = 0
     while i < s.tiles.len() {
         if s.tiles[i].key == key {
             return Pixmap {
                 width: s.tiles[i].pixmap.width,
                 height: s.tiles[i].pixmap.height,
+                channels: s.tiles[i].pixmap.channels,
                 rgb: s.tiles[i].pixmap.rgb.clone(),
             }
         }
@@ -1578,7 +1629,6 @@ pub fn session_render_tile(
     if s.max_cache_bytes > 0 && cost <= s.max_cache_bytes {
         while s.used_cache_bytes + cost > s.max_cache_bytes && s.tiles.len() > 0 {
             let old_cost = s.tiles[0].bytes
-            // Shift left to evict oldest entry
             let k: u64 = 0
             while k + 1 < s.tiles.len() {
                 s.tiles[k] = s.tiles[k + 1].clone()
@@ -1590,7 +1640,52 @@ pub fn session_render_tile(
         s.used_cache_bytes = s.used_cache_bytes + cost
         s.tiles.push(TileCacheEntry {
             key: key,
-            pixmap: Pixmap { width: pm.width, height: pm.height, rgb: pm.rgb.clone() },
+            pixmap: Pixmap { width: pm.width, height: pm.height, channels: pm.channels, rgb: pm.rgb.clone() },
+            bytes: cost,
+        })
+    }
+    pm
+}
+
+pub fn session_render_tile_rgba(
+    mut s: PdfSession,
+    page_index: u64,
+    dpi: f64,
+    tile_x: u64,
+    tile_y: u64,
+    tile_w: u64,
+    tile_h: u64,
+) -> Pixmap fails { PdfError } {
+    let key = "rgba:${page_index}:${dpi}:${tile_x}:${tile_y}:${tile_w}:${tile_h}"
+    let i: u64 = 0
+    while i < s.tiles.len() {
+        if s.tiles[i].key == key {
+            return Pixmap {
+                width: s.tiles[i].pixmap.width,
+                height: s.tiles[i].pixmap.height,
+                channels: s.tiles[i].pixmap.channels,
+                rgb: s.tiles[i].pixmap.rgb.clone(),
+            }
+        }
+        i = i + 1
+    }
+    let pm = render_page_tile_to_rgba(s.doc, page_index, dpi, tile_x, tile_y, tile_w, tile_h)?
+    let cost = pm.rgb.len()
+    if s.max_cache_bytes > 0 && cost <= s.max_cache_bytes {
+        while s.used_cache_bytes + cost > s.max_cache_bytes && s.tiles.len() > 0 {
+            let old_cost = s.tiles[0].bytes
+            let k: u64 = 0
+            while k + 1 < s.tiles.len() {
+                s.tiles[k] = s.tiles[k + 1].clone()
+                k = k + 1
+            }
+            let _: Option<TileCacheEntry> = try { Option.Some(s.tiles.pop()?) } catch { _ => Option.None }
+            s.used_cache_bytes = if s.used_cache_bytes >= old_cost { s.used_cache_bytes - old_cost } else { 0 }
+        }
+        s.used_cache_bytes = s.used_cache_bytes + cost
+        s.tiles.push(TileCacheEntry {
+            key: key,
+            pixmap: Pixmap { width: pm.width, height: pm.height, channels: pm.channels, rgb: pm.rgb.clone() },
             bytes: cost,
         })
     }
