@@ -1,0 +1,59 @@
+namespace pageblood
+
+pub struct PdfOp {
+    pub name: str,
+    pub args: Vec<PdfObj>,
+}
+
+pub fn parse_content_ops(data: [u8]) -> Vec<PdfOp> {
+    let ops: Vec<PdfOp> = []
+    let args: Vec<PdfObj> = []
+    let p: u64 = 0
+    let n = data.len()
+    loop {
+        p = skip_ws_comments(data, p)
+        if p >= n { break }
+        let b = data[p]
+        if b == 47 || b == 40 || b == 60 || b == 91 || is_digit(b) || b == 43 || b == 45 || b == 46 {
+            let res: Option<(PdfObj, u64)> = try { Option.Some(parse_obj(data, p, 0)?) } catch { PdfError { .. } => Option.None }
+            match res {
+                Option.Some((obj, np)) => {
+                    args.push(obj)
+                    p = np
+                },
+                Option.None => {
+                    p = p + 1
+                },
+            }
+        } else {
+            let start = p
+            while p < n && is_regular(data[p]) {
+                p = p + 1
+            }
+            if p == start {
+                p = p + 1
+            } else {
+                let op_name = bytes_to_ascii(data[start..p])
+                if op_name == "true" {
+                    args.push(PdfObj.Bool(true))
+                } else if op_name == "false" {
+                    args.push(PdfObj.Bool(false))
+                } else if op_name == "null" {
+                    args.push(PdfObj.Null)
+                } else {
+                    let cur_args = std.mem.take(mut args)
+                    ops.push(PdfOp { name: op_name, args: cur_args })
+                }
+            }
+        }
+    }
+    ops
+}
+
+pub fn obj_as_f64(o: PdfObj) -> f64 {
+    match o {
+        PdfObj.Real(x) => x,
+        PdfObj.Int(n) => n.to_f64(),
+        _ => 0.0,
+    }
+}

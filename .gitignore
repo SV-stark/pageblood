@@ -1,0 +1,25 @@
+# Blood build & cache
+.blood/
+
+# Compiled binaries & object files
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.wasm
+
+# Rendered test outputs & downloaded fixtures
+out_*.png
+*.ppm
+*.bmp
+test_pdfjs*.pdf
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db

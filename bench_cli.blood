@@ -1,0 +1,27 @@
+namespace pageblood
+
+pub fn main() needs { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() < 1 {
+        std.sys.Stdio.eprintln("usage: pageblood <input.pdf> [out.png] [dpi]")
+        return ()
+    }
+    let pdf_path = args[0]
+    let out_path = if args.len() >= 2 { args[1] } else { "bench_out.png" }
+    let dpi: f64 = if args.len() >= 3 {
+        try { std.num.parse_f64(args[2])? } catch { _ => 144.0 }
+    } else {
+        144.0
+    }
+    try {
+        let raw = std.sys.Fs.read(pdf_path)?
+        let doc = load_pdf(move raw)?
+        let pm = render_page_to_pixmap(doc, 0, dpi)?
+        let png = encode_png_rgb(pm.width, pm.height, pm.rgb)
+        std.sys.Fs.write(out_path, png)?
+        std.sys.Stdio.eprintln("rendered ${pm.width}x${pm.height} bytes=${png.len()}")
+    } catch {
+        PdfError { msg, at } => std.sys.Stdio.eprintln("PdfError at $at: $msg"),
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("IoError"),
+    }
+}

@@ -1,0 +1,369 @@
+namespace pageblood
+
+pub fn greet() -> str {
+    "hello from pageblood\n"
+}
+
+fn summarize_dict(entries: [DictEntry]) -> str {
+    let s = "{"
+    let i: u64 = 0
+    while i < entries.len() {
+        if i > 0 { s.push(", ") }
+        s.push(entries[i].key)
+        s.push("=")
+        match entries[i].val {
+            PdfObj.Null => s.push("null"),
+            PdfObj.Bool(b) => s.push(if b { "true" } else { "false" }),
+            PdfObj.Int(n) => { s.push("$n") },
+            PdfObj.Real(x) => { s.push("$x") },
+            PdfObj.Name(nm) => { s.push("/"); s.push(nm) },
+            PdfObj.Str(_) => s.push("<str>"),
+            PdfObj.Array(a) => { s.push("[${a.len()}]") },
+            PdfObj.Dict(d) => { s.push("dict(${d.len()})") },
+            PdfObj.Ref(r) => { s.push("${r.num} ${r.gen} R") },
+            PdfObj.Stream { dict: _, data_start: _, data_len } => { s.push("stream($data_len)") },
+        }
+        i = i + 1
+    }
+    s.push("}")
+    s
+}
+
+test "inspect gstr3b" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        try {
+            let doc = load_pdf(move raw)?
+            let pages = get_page_refs(doc)?
+            std.sys.Stdio.eprintln("PDF bytes=${doc.bytes.len()} xref=${doc.xref.len()} pages=${pages.len()}")
+            std.sys.Stdio.eprintln("trailer=${summarize_dict(doc.trailer)}")
+            let pi: u64 = 0
+            while pi < pages.len() {
+                let pobj = get_object(doc, pages[pi].num)?
+                match pobj {
+                    PdfObj.Dict(pd) => {
+                        std.sys.Stdio.eprintln("--- Page ${pi + 1} (obj ${pages[pi].num}) ---")
+                        std.sys.Stdio.eprintln("dict=${summarize_dict(pd)}")
+                        match dict_get(pd, "Resources") {
+                            Option.Some(ro) => {
+                                let res = resolve(doc, ro.clone())?
+                                match res {
+                                    PdfObj.Dict(rd) => {
+                                        std.sys.Stdio.eprintln("Resources=${summarize_dict(rd)}")
+                                        match dict_get(rd, "Font") {
+                                            Option.Some(fo) => {
+                                                match resolve(doc, fo.clone())? {
+                                                    PdfObj.Dict(fd) => {
+                                                        std.sys.Stdio.eprintln("Fonts=${summarize_dict(fd)}")
+                                                        let fi: u64 = 0
+                                                        while fi < fd.len() {
+                                                            match resolve(doc, fd[fi].val.clone())? {
+                                                                PdfObj.Dict(fdef) => {
+                                                                    std.sys.Stdio.eprintln("  Font /${fd[fi].key}: ${summarize_dict(fdef)}")
+                                                                },
+                                                                _ => (),
+                                                            }
+                                                            fi = fi + 1
+                                                        }
+                                                    },
+                                                    _ => (),
+                                                }
+                                            },
+                                            Option.None => (),
+                                        }
+                                        match dict_get(rd, "ExtGState") {
+                                            Option.Some(go) => {
+                                                match resolve(doc, go.clone())? {
+                                                    PdfObj.Dict(gd) => {
+                                                        std.sys.Stdio.eprintln("ExtGState=${summarize_dict(gd)}")
+                                                        let gi: u64 = 0
+                                                        while gi < gd.len() {
+                                                            match resolve(doc, gd[gi].val.clone())? {
+                                                                PdfObj.Dict(gdef) => {
+                                                                    std.sys.Stdio.eprintln("  GS /${gd[gi].key}: ${summarize_dict(gdef)}")
+                                                                },
+                                                                _ => (),
+                                                            }
+                                                            gi = gi + 1
+                                                        }
+                                                    },
+                                                    _ => (),
+                                                }
+                                            },
+                                            Option.None => (),
+                                        }
+                                    },
+                                    _ => (),
+                                }
+                            },
+                            Option.None => (),
+                        }
+                        let content = get_page_contents(doc, pd)?
+                        let ops = parse_content_ops(content)
+                        std.sys.Stdio.eprintln("content len=${content.len()} ops=${ops.len()}")
+                        let counts: Map<str, u64> = Map.new()
+                        let oi: u64 = 0
+                        while oi < ops.len() {
+                            let nm = ops[oi].name.clone()
+                            let cur = match counts.lookup(nm) {
+                                Option.Some(c) => c,
+                                Option.None => 0,
+                            }
+                            counts.insert(move nm, cur + 1)
+                            oi = oi + 1
+                        }
+                        let op_list = ""
+                        counts.for_each({ k, v => op_list.push(" $k:$v") })
+                        std.sys.Stdio.eprintln("op counts:$op_list")
+                        match dict_get(pd, "MediaBox") {
+                            Option.Some(PdfObj.Array(mb)) => {
+                                let ms = ""
+                                let mi: u64 = 0
+                                while mi < mb.len() {
+                                    ms.push(" ${obj_as_f64(mb[mi])}")
+                                    mi = mi + 1
+                                }
+                                std.sys.Stdio.eprintln("MediaBox:$ms")
+                            },
+                            _ => (),
+                        }
+                        if pi == 0 {
+                            match dict_get(pd, "Resources") {
+                                Option.Some(ro) => {
+                                    match resolve(doc, ro.clone())? {
+                                        PdfObj.Dict(rd) => {
+                                            match dict_get(rd, "Font") {
+                                                Option.Some(fo) => {
+                                                    match resolve(doc, fo.clone())? {
+                                                        PdfObj.Dict(fd) => {
+                                                            let fi: u64 = 0
+                                                            while fi < fd.len() {
+                                                                match resolve(doc, fd[fi].val.clone())? {
+                                                                    PdfObj.Dict(fdef) => {
+                                                                        match dict_get(fdef, "DescendantFonts") {
+                                                                            Option.Some(PdfObj.Array(df)) => {
+                                                                                if df.len() > 0 {
+                                                                                    match resolve(doc, df[0].clone())? {
+                                                                                        PdfObj.Dict(cfd) => {
+                                                                                            std.sys.Stdio.eprintln("  CID /${fd[fi].key}: ${summarize_dict(cfd)}")
+                                                                                            match dict_get(cfd, "FontDescriptor") {
+                                                                                                Option.Some(fdo) => {
+                                                                                                    match resolve(doc, fdo.clone())? {
+                                                                                                        PdfObj.Dict(fdd) => {
+                                                                                                            std.sys.Stdio.eprintln("  FD /${fd[fi].key}: ${summarize_dict(fdd)}")
+                                                                                                            match dict_get(fdd, "FontFile2") {
+                                                                                                                Option.Some(ff) => {
+                                                                                                                    let fbytes = get_stream_bytes(doc, ff.clone())?
+                                                                                                                    std.sys.Stdio.eprintln("  FontFile2 len=${fbytes.len()} head=${fbytes[0]} ${fbytes[1]} ${fbytes[2]} ${fbytes[3]}")
+                                                                                                                },
+                                                                                                                Option.None => (),
+                                                                                                            }
+                                                                                                        },
+                                                                                                        _ => (),
+                                                                                                    }
+                                                                                                },
+                                                                                                Option.None => (),
+                                                                                            }
+                                                                                        },
+                                                                                        _ => (),
+                                                                                    }
+                                                                                }
+                                                                            },
+                                                                            _ => (),
+                                                                        }
+                                                                    },
+                                                                    _ => (),
+                                                                }
+                                                                fi = fi + 1
+                                                            }
+                                                        },
+                                                        _ => (),
+                                                    }
+                                                },
+                                                Option.None => (),
+                                            }
+                                        },
+                                        _ => (),
+                                    }
+                                },
+                                Option.None => (),
+                            }
+                            let in_bt = false
+                            let shown: u64 = 0
+                            let ti: u64 = 0
+                            while ti < ops.len() && shown < 20 {
+                                if ops[ti].name == "BT" { in_bt = true }
+                                if in_bt {
+                                    std.sys.Stdio.eprintln("  op[$ti]: ${ops[ti].name} (args=${ops[ti].args.len()})")
+                                    shown = shown + 1
+                                }
+                                if ops[ti].name == "ET" { in_bt = false }
+                                ti = ti + 1
+                            }
+                        }
+                    },
+                    _ => (),
+                }
+                pi = pi + 1
+            }
+            assert pages.len() == 2
+        } catch {
+            PdfError { msg, at } => {
+                std.sys.Stdio.eprintln("PDF ERROR at $at: $msg")
+                assert false
+            },
+        }
+    }
+}
+
+test "render gstr3b" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        try {
+            let doc = load_pdf(move raw)?
+            let p1 = render_page_to_pixmap(doc, 0, 144.0)?
+            let png1 = encode_png_rgb(p1.width, p1.height, p1.rgb)
+            std.sys.Fs.write("E:\\exper\\pageblood\\out_page1.png", png1)?
+            std.sys.Stdio.eprintln("Wrote out_page1.png ${p1.width}x${p1.height} bytes=${png1.len()}")
+
+            let p2 = render_page_to_pixmap(doc, 1, 144.0)?
+            let png2 = encode_png_rgb(p2.width, p2.height, p2.rgb)
+            std.sys.Fs.write("E:\\exper\\pageblood\\out_page2.png", png2)?
+            std.sys.Stdio.eprintln("Wrote out_page2.png ${p2.width}x${p2.height} bytes=${png2.len()}")
+            assert png1.len() > 1000
+            assert png2.len() > 1000
+        } catch {
+            PdfError { msg, at } => {
+                std.sys.Stdio.eprintln("RENDER ERROR at $at: $msg")
+                assert false
+            },
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("IO ERROR writing PNG")
+                assert false
+            },
+        }
+    }
+}
+
+test "render pdfjs" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("E:\\exper\\pageblood\\test_pdfjs.pdf")?
+        try {
+            let doc = load_pdf(move raw)?
+            let pages = get_page_refs(doc)?
+            std.sys.Stdio.eprintln("pdf.js test PDF pages=${pages.len()}")
+            let p1 = render_page_to_pixmap(doc, 0, 144.0)?
+            let png1 = encode_png_rgb(p1.width, p1.height, p1.rgb)
+            std.sys.Fs.write("E:\\exper\\pageblood\\out_pdfjs_page1.png", png1)?
+            std.sys.Stdio.eprintln("Wrote out_pdfjs_page1.png ${p1.width}x${p1.height} bytes=${png1.len()}")
+            assert png1.len() > 100
+        } catch {
+            PdfError { msg, at } => {
+                std.sys.Stdio.eprintln("PDFJS RENDER ERROR at $at: $msg")
+                assert false
+            },
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("IO ERROR writing pdfjs PNG")
+                assert false
+            },
+        }
+    }
+}
+
+test "tile render gstr3b" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        try {
+            let doc = load_pdf(move raw)?
+            let tile = render_page_tile_to_pixmap(doc, 0, 144.0, 200, 350, 512, 512)?
+            assert tile.width == 512
+            assert tile.height == 512
+            assert tile.rgb.len() == 512 * 512 * 3
+            let png = encode_png_rgb(tile.width, tile.height, tile.rgb)
+            std.sys.Fs.write("E:\\exper\\pageblood\\out_tile_p1.png", png)?
+            std.sys.Stdio.eprintln("Wrote out_tile_p1.png ${tile.width}x${tile.height} bytes=${png.len()}")
+            assert png.len() > 1000
+        } catch {
+            PdfError { msg, at } => {
+                std.sys.Stdio.eprintln("TILE ERROR at $at: $msg")
+                assert false
+            },
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("IO ERROR writing tile PNG")
+                assert false
+            },
+        }
+    }
+}
+
+test "ccitt g4 1bit fast path" {
+    // 16x1 row using T.6 Horizontal mode:
+    // 001 (H mode) + 0111 (white 2) + 11 (black 2) + 00110101 (white 0)
+    // Followed by EOFB (000000000001 000000000001)
+    let bits: Vec<u8> = [0b00101111, 0b10000000, 0b00010000, 0b00000001]
+    let img = decode_ccitt_g4(bits, 16, 1, false)
+    assert img.width == 16
+    assert img.height == 1
+    match img.data {
+        ImgData.Mono1Bit(packed) => {
+            // 16 pixels packed at 1 bpp = 2 bytes per row
+            assert packed.len() == 2
+        },
+        _ => assert false,
+    }
+}
+
+test "clipping rect intersects properly" {
+    let a = ClipRect { x0: 10.0, y0: 10.0, x1: 100.0, y1: 100.0 }
+    let b = ClipRect { x0: 50.0, y0: 0.0, x1: 200.0, y1: 60.0 }
+    let c = clip_intersect(a, b)
+    assert c.x0 == 50.0
+    assert c.y0 == 10.0
+    assert c.x1 == 100.0
+    assert c.y1 == 60.0
+}
+
+test "ascii85 and runlength filters" {
+    // "Man " in ASCII85 is "9jqo^"
+    let a85 = std.bytes.of_str("9jqo^~>")
+    let dec = decode_ascii85(a85)?
+    assert dec.len() == 4
+    assert dec[0] == 77 && dec[1] == 97 && dec[2] == 110 && dec[3] == 32
+
+    // RunLength: [2, 'A', 'B', 'C', 254, 'X', 128] -> "ABCXXX"
+    let rl: Vec<u8> = [2, 65, 66, 67, 254, 88, 128]
+    let rdec = decode_run_length(rl, 1024)?
+    assert rdec.len() == 6
+    assert rdec[0] == 65 && rdec[3] == 88 && rdec[5] == 88
+}
+
+test "extract text gstr3b via tounicode" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        try {
+            let sess = open_session(move raw, 4 * 1024 * 1024)?
+            assert session_page_count(sess) == 2
+            let (w_pt, h_pt) = session_page_size(sess, 0)?
+            assert w_pt > 590.0 && h_pt > 840.0
+            let txt = session_extract_text(sess, 0)?
+            std.sys.Stdio.eprintln("Extracted text len=${txt.len()}")
+            let preview_len: u64 = if txt.len() > 260 { 260 } else { txt.len() }
+            std.sys.Stdio.eprintln("text head:\n${txt[0..preview_len]}")
+            assert txt.contains("GSTR-3B")
+            assert txt.contains("02AACCR9164K1Z7")
+
+            // Bounded tile cache test: render same tile twice and verify cache stays within budget
+            let t1 = session_render_tile(mut sess, 0, 144.0, 200, 350, 256, 256)?
+            let used1 = sess.used_cache_bytes
+            let t2 = session_render_tile(mut sess, 0, 144.0, 200, 350, 256, 256)?
+            assert t1.rgb.len() == t2.rgb.len()
+            assert sess.used_cache_bytes == used1
+            assert sess.used_cache_bytes <= sess.max_cache_bytes
+        } catch {
+            PdfError { msg, at } => {
+                std.sys.Stdio.eprintln("SESSION ERROR at $at: $msg")
+                assert false
+            },
+        }
+    }
+}

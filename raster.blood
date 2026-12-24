@@ -1,0 +1,1598 @@
+namespace pageblood
+
+@derive(Copy)
+pub struct Mat {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
+}
+
+pub fn mat_identity() -> Mat {
+    Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+}
+
+pub fn mat_mul(m1: Mat, m2: Mat) -> Mat {
+    Mat {
+        a: m1.a * m2.a + m1.b * m2.c,
+        b: m1.a * m2.b + m1.b * m2.d,
+        c: m1.c * m2.a + m1.d * m2.c,
+        d: m1.c * m2.b + m1.d * m2.d,
+        e: m1.e * m2.a + m1.f * m2.c + m2.e,
+        f: m1.e * m2.b + m1.f * m2.d + m2.f,
+    }
+}
+
+pub fn mat_apply(m: Mat, x: f64, y: f64) -> (f64, f64) {
+    (x * m.a + y * m.c + m.e, x * m.b + y * m.d + m.f)
+}
+
+pub fn mat_invert(m: Mat) -> Option<Mat> {
+    let det = m.a * m.d - m.b * m.c
+    if det > -1e-12 && det < 1e-12 {
+        return Option.None
+    }
+    let inv = 1.0 / det
+    Option.Some(Mat {
+        a: m.d * inv,
+        b: -m.b * inv,
+        c: -m.c * inv,
+        d: m.a * inv,
+        e: (m.c * m.f - m.d * m.e) * inv,
+        f: (m.b * m.e - m.a * m.f) * inv,
+    })
+}
+
+@derive(Copy)
+pub struct ClipRect {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+@derive(Copy)
+pub struct Color {
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+}
+
+@derive(Copy)
+pub struct GState {
+    pub ctm: Mat,
+    pub fill: Color,
+    pub stroke: Color,
+    pub fill_alpha: f64,
+    pub stroke_alpha: f64,
+    pub line_width: f64,
+    pub line_cap: i64,
+    pub line_join: i64,
+    pub font_idx: i64,
+    pub font_size: f64,
+    pub char_space: f64,
+    pub word_space: f64,
+    pub horiz_scale: f64,
+    pub leading: f64,
+    pub render_mode: i64,
+    pub rise: f64,
+    pub clip: ClipRect,
+}
+
+pub fn default_gstate(clip_w: f64, clip_h: f64) -> GState {
+    GState {
+        ctm: mat_identity(),
+        fill: Color { r: 0.0, g: 0.0, b: 0.0 },
+        stroke: Color { r: 0.0, g: 0.0, b: 0.0 },
+        fill_alpha: 1.0,
+        stroke_alpha: 1.0,
+        line_width: 1.0,
+        line_cap: 0,
+        line_join: 0,
+        font_idx: -1,
+        font_size: 12.0,
+        char_space: 0.0,
+        word_space: 0.0,
+        horiz_scale: 100.0,
+        leading: 0.0,
+        render_mode: 0,
+        rise: 0.0,
+        clip: ClipRect { x0: 0.0, y0: 0.0, x1: clip_w, y1: clip_h },
+    }
+}
+
+pub struct Pixmap {
+    pub width: u64,
+    pub height: u64,
+    pub rgb: Vec<u8>,
+}
+
+pub fn pixmap_white(width: u64, height: u64) -> Pixmap {
+    let n = width * height * 3
+    let rgb: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        rgb.push(255)
+        i = i + 1
+    }
+    Pixmap { width: width, height: height, rgb: rgb }
+}
+
+fn clamp01(x: f64) -> f64 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+fn blend_pixel_clipped(mut pm: Pixmap, x: u64, y: u64, col: Color, alpha: f64, clip: ClipRect) {
+    if x >= pm.width || y >= pm.height || alpha <= 0.0 { return () }
+    let xf = x.to_f64() + 0.5
+    let yf = y.to_f64() + 0.5
+    if xf < clip.x0 || xf > clip.x1 || yf < clip.y0 || yf > clip.y1 { return () }
+    let a = clamp01(alpha)
+    let inv = 1.0 - a
+    let idx = (y * pm.width + x) * 3
+    let dr = pm.rgb[idx].to_f64() / 255.0
+    let dg = pm.rgb[idx + 1].to_f64() / 255.0
+    let db = pm.rgb[idx + 2].to_f64() / 255.0
+    let rr = clamp01(col.r * a + dr * inv) * 255.0 + 0.5
+    let rg = clamp01(col.g * a + dg * inv) * 255.0 + 0.5
+    let rb = clamp01(col.b * a + db * inv) * 255.0 + 0.5
+    pm.rgb[idx] = rr.to_u8()
+    pm.rgb[idx + 1] = rg.to_u8()
+    pm.rgb[idx + 2] = rb.to_u8()
+}
+
+// Fast path for axis-aligned rectangle fills (common in forms, tables, and borders).
+// Skips 4x vertical supersampling and winding sort completely.
+fn fill_rect_fast(mut pm: Pixmap, rx0: f64, ry0: f64, rx1: f64, ry1: f64, col: Color, alpha: f64, clip: ClipRect) {
+    if alpha <= 0.0 { return () }
+    let lx = if rx0 < rx1 { rx0 } else { rx1 }
+    let rx = if rx0 < rx1 { rx1 } else { rx0 }
+    let ty = if ry0 < ry1 { ry0 } else { ry1 }
+    let by = if ry0 < ry1 { ry1 } else { ry0 }
+    if lx < clip.x0 { lx = clip.x0 }
+    if rx > clip.x1 { rx = clip.x1 }
+    if ty < clip.y0 { ty = clip.y0 }
+    if by > clip.y1 { by = clip.y1 }
+    if lx < 0.0 { lx = 0.0 }
+    if ty < 0.0 { ty = 0.0 }
+    if rx > pm.width.to_f64() { rx = pm.width.to_f64() }
+    if by > pm.height.to_f64() { by = pm.height.to_f64() }
+    if rx <= lx || by <= ty { return () }
+    let x0 = lx.to_u64()
+    let x1 = rx.to_u64()
+    let y0 = ty.to_u64()
+    let y1 = by.to_u64()
+    let a = clamp01(alpha)
+    let inv = 1.0 - a
+    let sr = col.r * a * 255.0
+    let sg = col.g * a * 255.0
+    let sb = col.b * a * 255.0
+    let pw = pm.width
+    let y = y0
+    while y < y1 && y < pm.height {
+        let row = y * pw
+        if a >= 0.999 {
+            let cr = (clamp01(col.r) * 255.0 + 0.5).to_u8()
+            let cg = (clamp01(col.g) * 255.0 + 0.5).to_u8()
+            let cb = (clamp01(col.b) * 255.0 + 0.5).to_u8()
+            let x = x0
+            while x < x1 && x < pw {
+                let idx = (row + x) * 3
+                pm.rgb[idx] = cr
+                pm.rgb[idx + 1] = cg
+                pm.rgb[idx + 2] = cb
+                x = x + 1
+            }
+        } else {
+            let x = x0
+            while x < x1 && x < pw {
+                let idx = (row + x) * 3
+                let rr = sr + pm.rgb[idx].to_f64() * inv + 0.5
+                let rg = sg + pm.rgb[idx + 1].to_f64() * inv + 0.5
+                let rb = sb + pm.rgb[idx + 2].to_f64() * inv + 0.5
+                pm.rgb[idx] = (if rr > 255.0 { 255.0 } else { rr }).to_u8()
+                pm.rgb[idx + 1] = (if rg > 255.0 { 255.0 } else { rg }).to_u8()
+                pm.rgb[idx + 2] = (if rb > 255.0 { 255.0 } else { rb }).to_u8()
+                x = x + 1
+            }
+        }
+        y = y + 1
+    }
+}
+
+@derive(Copy)
+struct Seg {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+fn clip_intersect(a: ClipRect, b: ClipRect) -> ClipRect {
+    ClipRect {
+        x0: if a.x0 > b.x0 { a.x0 } else { b.x0 },
+        y0: if a.y0 > b.y0 { a.y0 } else { b.y0 },
+        x1: if a.x1 < b.x1 { a.x1 } else { b.x1 },
+        y1: if a.y1 < b.y1 { a.y1 } else { b.y1 },
+    }
+}
+
+fn path_bbox(segs: [Seg]) -> Option<ClipRect> {
+    if segs.len() == 0 { return Option.None }
+    let x0 = segs[0].x0
+    let y0 = segs[0].y0
+    let x1 = segs[0].x0
+    let y1 = segs[0].y0
+    let i: u64 = 0
+    while i < segs.len() {
+        let s = segs[i]
+        if s.x0 < x0 { x0 = s.x0 }
+        if s.x1 < x0 { x0 = s.x1 }
+        if s.x0 > x1 { x1 = s.x0 }
+        if s.x1 > x1 { x1 = s.x1 }
+        if s.y0 < y0 { y0 = s.y0 }
+        if s.y1 < y0 { y0 = s.y1 }
+        if s.y0 > y1 { y1 = s.y0 }
+        if s.y1 > y1 { y1 = s.y1 }
+        i = i + 1
+    }
+    Option.Some(ClipRect { x0: x0, y0: y0, x1: x1, y1: y1 })
+}
+
+fn sort_f64(mut xs: Vec<f64>) {
+    let n = xs.len()
+    let i: u64 = 1
+    while i < n {
+        let key = xs[i]
+        let j = i
+        while j > 0 && xs[j - 1] > key {
+            xs[j] = xs[j - 1]
+            j = j - 1
+        }
+        xs[j] = key
+        i = i + 1
+    }
+}
+
+fn fill_segments_aa(mut pm: Pixmap, segs: [Seg], col: Color, alpha: f64, even_odd: bool, clip: ClipRect) {
+    if segs.len() == 0 || alpha <= 0.0 { return () }
+    if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 { return () }
+    let min_y = segs[0].y0
+    let max_y = segs[0].y0
+    let min_x = segs[0].x0
+    let max_x = segs[0].x0
+    let si: u64 = 0
+    while si < segs.len() {
+        let s = segs[si]
+        if s.y0 < min_y { min_y = s.y0 }
+        if s.y1 < min_y { min_y = s.y1 }
+        if s.y0 > max_y { max_y = s.y0 }
+        if s.y1 > max_y { max_y = s.y1 }
+        if s.x0 < min_x { min_x = s.x0 }
+        if s.x1 < min_x { min_x = s.x1 }
+        if s.x0 > max_x { max_x = s.x0 }
+        if s.x1 > max_x { max_x = s.x1 }
+        si = si + 1
+    }
+    if min_y < clip.y0 { min_y = clip.y0 }
+    if max_y > clip.y1 { max_y = clip.y1 }
+    if min_x < clip.x0 { min_x = clip.x0 }
+    if max_x > clip.x1 { max_x = clip.x1 }
+    if max_y < 0.0 || min_y >= pm.height.to_f64() || max_x < 0.0 || min_x >= pm.width.to_f64() {
+        return ()
+    }
+    let y_start: i64 = if min_y < 0.0 { 0 } else { min_y.to_i64() }
+    let y_end: i64 = if max_y + 1.0 >= pm.height.to_f64() { pm.height.to_i64() - 1 } else { max_y.to_i64() }
+    let x_start: i64 = if min_x < 0.0 { 0 } else { min_x.to_i64() }
+    let x_end: i64 = if max_x + 1.0 >= pm.width.to_f64() { pm.width.to_i64() - 1 } else { max_x.to_i64() }
+    if x_end < x_start || y_end < y_start { return () }
+    let span_w = (x_end - x_start + 1).to_u64()
+    let cov: Vec<f64> = Vec.with_capacity<f64>(span_w)
+    let k: u64 = 0
+    while k < span_w { cov.push(0.0); k = k + 1 }
+
+    let samples: u64 = 4
+    let sample_w = 1.0 / samples.to_f64()
+    let x_start_f = x_start.to_f64()
+    let y = y_start
+    while y <= y_end {
+        let ci: u64 = 0
+        while ci < span_w { cov[ci] = 0.0; ci = ci + 1 }
+        let sy: u64 = 0
+        while sy < samples {
+            let scan_y = y.to_f64() + (sy.to_f64() + 0.5) * sample_w
+            let xs: Vec<f64> = []
+            let dirs: Vec<i64> = []
+            let ei: u64 = 0
+            while ei < segs.len() {
+                let s = segs[ei]
+                let dy = s.y1 - s.y0
+                if dy != 0.0 {
+                    let lo = if s.y0 < s.y1 { s.y0 } else { s.y1 }
+                    let hi = if s.y0 < s.y1 { s.y1 } else { s.y0 }
+                    if scan_y >= lo && scan_y < hi {
+                        let t = (scan_y - s.y0) / dy
+                        let ix = s.x0 + t * (s.x1 - s.x0)
+                        xs.push(ix)
+                        dirs.push(if dy > 0.0 { 1 } else { -1 })
+                    }
+                }
+                ei = ei + 1
+            }
+            if even_odd {
+                sort_f64(mut xs)
+                let xi: u64 = 0
+                while xi + 1 < xs.len() {
+                    let lx = xs[xi]
+                    let rx = xs[xi + 1]
+                    if rx > lx {
+                        let px0 = if lx < x_start_f { x_start } else { lx.to_i64() }
+                        let px1 = if rx > x_end.to_f64() + 1.0 { x_end } else { rx.to_i64() }
+                        let px = px0
+                        while px <= px1 && px <= x_end {
+                            let pl = px.to_f64()
+                            let pr = pl + 1.0
+                            let ol = if lx > pl { lx } else { pl }
+                            let or = if rx < pr { rx } else { pr }
+                            if or > ol {
+                                let idx = (px - x_start).to_u64()
+                                cov[idx] = cov[idx] + (or - ol) * sample_w
+                            }
+                            px = px + 1
+                        }
+                    }
+                    xi = xi + 2
+                }
+            } else {
+                let xn = xs.len()
+                let i: u64 = 1
+                while i < xn {
+                    let kx = xs[i]
+                    let kd = dirs[i]
+                    let j = i
+                    while j > 0 && xs[j - 1] > kx {
+                        xs[j] = xs[j - 1]
+                        dirs[j] = dirs[j - 1]
+                        j = j - 1
+                    }
+                    xs[j] = kx
+                    dirs[j] = kd
+                    i = i + 1
+                }
+                let winding: i64 = 0
+                let xi: u64 = 0
+                while xi + 1 < xn {
+                    winding = winding + dirs[xi]
+                    if winding != 0 {
+                        let lx = xs[xi]
+                        let rx = xs[xi + 1]
+                        if rx > lx {
+                            let px0 = if lx < x_start_f { x_start } else { lx.to_i64() }
+                            let px1 = if rx > x_end.to_f64() + 1.0 { x_end } else { rx.to_i64() }
+                            let px = px0
+                            while px <= px1 && px <= x_end {
+                                let pl = px.to_f64()
+                                let pr = pl + 1.0
+                                let ol = if lx > pl { lx } else { pl }
+                                let or = if rx < pr { rx } else { pr }
+                                if or > ol {
+                                    let idx = (px - x_start).to_u64()
+                                    cov[idx] = cov[idx] + (or - ol) * sample_w
+                                }
+                                px = px + 1
+                            }
+                        }
+                    }
+                    xi = xi + 1
+                }
+            }
+            sy = sy + 1
+        }
+        let yu = y.to_u64()
+        let cx: u64 = 0
+        while cx < span_w {
+            let c = cov[cx]
+            if c > 0.001 {
+                blend_pixel_clipped(mut pm, (x_start + cx.to_i64()).to_u64(), yu, col, c * alpha, clip)
+            }
+            cx = cx + 1
+        }
+        y = y + 1
+    }
+}
+
+fn approx_sqrt(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    let g = x * 0.5 + 0.5
+    let i: u64 = 0
+    while i < 12 {
+        g = 0.5 * (g + x / g)
+        i = i + 1
+    }
+    g
+}
+
+fn stroke_segments_aa(mut pm: Pixmap, segs: [Seg], width_px: f64, col: Color, alpha: f64, clip: ClipRect) {
+    if segs.len() == 0 || alpha <= 0.0 { return () }
+    let hw = if width_px < 0.5 { 0.25 } else { width_px * 0.5 }
+    let quads: Vec<Seg> = []
+    let i: u64 = 0
+    while i < segs.len() {
+        let s = segs[i]
+        let dx = s.x1 - s.x0
+        let dy = s.y1 - s.y0
+        // Fast path for exact horizontal/vertical lines
+        if dy > -0.001 && dy < 0.001 {
+            fill_rect_fast(mut pm, s.x0, s.y0 - hw, s.x1, s.y0 + hw, col, alpha, clip)
+            i = i + 1
+            continue
+        }
+        if dx > -0.001 && dx < 0.001 {
+            fill_rect_fast(mut pm, s.x0 - hw, s.y0, s.x0 + hw, s.y1, col, alpha, clip)
+            i = i + 1
+            continue
+        }
+        let len = approx_sqrt(dx * dx + dy * dy)
+        if len > 0.0001 {
+            let nx = -dy / len * hw
+            let ny = dx / len * hw
+            let p0x = s.x0 + nx
+            let p0y = s.y0 + ny
+            let p1x = s.x1 + nx
+            let p1y = s.y1 + ny
+            let p2x = s.x1 - nx
+            let p2y = s.y1 - ny
+            let p3x = s.x0 - nx
+            let p3y = s.y0 - ny
+            quads.push(Seg { x0: p0x, y0: p0y, x1: p1x, y1: p1y })
+            quads.push(Seg { x0: p1x, y0: p1y, x1: p2x, y1: p2y })
+            quads.push(Seg { x0: p2x, y0: p2y, x1: p3x, y1: p3y })
+            quads.push(Seg { x0: p3x, y0: p3y, x1: p0x, y1: p0y })
+        }
+        i = i + 1
+    }
+    if quads.len() > 0 {
+        fill_segments_aa(mut pm, quads, col, alpha, false, clip)
+    }
+}
+
+pub struct FontEntry {
+    pub name: str,
+    pub ttf: Option<TtfFont>,
+    pub is_cid: bool,
+    pub cid_to_gid: Vec<u8>,
+    pub tounicode: Option<ToUnicodeMap>,
+    pub widths: Vec<f64>,
+}
+
+pub struct GsEntry {
+    pub name: str,
+    pub ca: Option<f64>,
+    pub ca_stroke: Option<f64>,
+}
+
+pub struct XObjEntry {
+    pub name: str,
+    pub obj_ref: PdfObj,
+}
+
+// Per-page flattened unit-em glyph outline cache.
+// Avoids re-parsing TrueType tables and re-flattening Bezier curves per character.
+struct CachedGlyph {
+    segs: Vec<Seg>,
+    advance: f64,
+}
+
+struct GlyphCache {
+    entries: Map<u64, CachedGlyph>,
+}
+
+fn glyph_cache_new() -> GlyphCache {
+    GlyphCache { entries: Map.new() }
+}
+
+fn glyph_cache_get_or_load(mut cache: GlyphCache, font_idx: u64, ttf: TtfFont, gid: u64) -> (Vec<Seg>, f64) {
+    let key = (font_idx << 32) | (gid & 0xFFFF_FFFF)
+    match cache.entries.get_view(key) {
+        Option.Some(cg) => return (cg.segs.clone(), cg.advance),
+        Option.None => (),
+    }
+    let glyph = ttf_load_glyph(ttf, gid)
+    let raw_segs = ttf_glyph_to_segments(glyph, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    let segs: Vec<Seg> = Vec.with_capacity<Seg>(raw_segs.len())
+    let si: u64 = 0
+    while si < raw_segs.len() {
+        let (x0, y0, x1, y1) = raw_segs[si]
+        segs.push(Seg { x0: x0, y0: y0, x1: x1, y1: y1 })
+        si = si + 1
+    }
+    let adv = glyph.advance
+    let segs_ret = segs.clone()
+    cache.entries.insert(key, CachedGlyph { segs: segs, advance: adv })
+    (segs_ret, adv)
+}
+
+fn find_font_idx(fonts: [FontEntry], name: str) -> i64 {
+    let i: u64 = 0
+    while i < fonts.len() {
+        if fonts[i].name == name { return i.to_i64() }
+        i = i + 1
+    }
+    -1
+}
+
+fn find_gs(gs_list: [GsEntry], name: str) -> Option<GsEntry> {
+    let i: u64 = 0
+    while i < gs_list.len() {
+        if gs_list[i].name == name {
+            return Option.Some(gs_list[i].clone())
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+fn find_xobj(xobjs: [XObjEntry], name: str) -> Option<PdfObj> {
+    let i: u64 = 0
+    while i < xobjs.len() {
+        if xobjs[i].name == name {
+            return Option.Some(xobjs[i].obj_ref.clone())
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, Vec<GsEntry>, Vec<XObjEntry>) fails { PdfError } {
+    let fonts: Vec<FontEntry> = []
+    let gs_list: Vec<GsEntry> = []
+    let xobjs: Vec<XObjEntry> = []
+    match page_get_inherited(doc, dict, "Resources")? {
+        Option.None => return (fonts, gs_list, xobjs),
+        Option.Some(ro) => {
+            match resolve(doc, ro)? {
+                PdfObj.Dict(rd) => {
+                    match dict_get(rd, "ExtGState") {
+                        Option.Some(go) => {
+                            match resolve(doc, go.clone())? {
+                                PdfObj.Dict(gd) => {
+                                    let gi: u64 = 0
+                                    while gi < gd.len() {
+                                        match resolve(doc, gd[gi].val.clone())? {
+                                            PdfObj.Dict(gdef) => {
+                                                gs_list.push(GsEntry {
+                                                    name: gd[gi].key.clone(),
+                                                    ca: dict_get_real(gdef, "ca"),
+                                                    ca_stroke: dict_get_real(gdef, "CA"),
+                                                })
+                                            },
+                                            _ => (),
+                                        }
+                                        gi = gi + 1
+                                    }
+                                },
+                                _ => (),
+                            }
+                        },
+                        Option.None => (),
+                    }
+                    match dict_get(rd, "XObject") {
+                        Option.Some(xo) => {
+                            match resolve(doc, xo.clone())? {
+                                PdfObj.Dict(xd) => {
+                                    let xi: u64 = 0
+                                    while xi < xd.len() {
+                                        xobjs.push(XObjEntry {
+                                            name: xd[xi].key.clone(),
+                                            obj_ref: xd[xi].val.clone(),
+                                        })
+                                        xi = xi + 1
+                                    }
+                                },
+                                _ => (),
+                            }
+                        },
+                        Option.None => (),
+                    }
+                    match dict_get(rd, "Font") {
+                        Option.Some(fo) => {
+                            match resolve(doc, fo.clone())? {
+                                PdfObj.Dict(fd) => {
+                                    let fi: u64 = 0
+                                    while fi < fd.len() {
+                                        let fname = fd[fi].key.clone()
+                                        let fobj = resolve(doc, fd[fi].val.clone())?
+                                        let loaded_ttf: Option<TtfFont> = Option.None
+                                        let is_cid = false
+                                        let cid_map: Vec<u8> = []
+                                        let tounicode_opt: Option<ToUnicodeMap> = Option.None
+                                        match fobj {
+                                            PdfObj.Dict(fdef) => {
+                                                match dict_get(fdef, "ToUnicode") {
+                                                    Option.Some(tu) => {
+                                                        let tu_bytes = get_stream_bytes(doc, tu.clone())?
+                                                        tounicode_opt = Option.Some(parse_tounicode_cmap(tu_bytes))
+                                                    },
+                                                    Option.None => (),
+                                                }
+                                                let sub = dict_get_name(fdef, "Subtype")
+                                                match sub {
+                                                    Option.Some(st) => {
+                                                        if st == "Type0" {
+                                                            is_cid = true
+                                                            match dict_get(fdef, "DescendantFonts") {
+                                                                Option.Some(PdfObj.Array(df)) => {
+                                                                    if df.len() > 0 {
+                                                                        match resolve(doc, df[0].clone())? {
+                                                                            PdfObj.Dict(cfd) => {
+                                                                                match dict_get(cfd, "CIDToGIDMap") {
+                                                                                    Option.Some(cm_obj) => {
+                                                                                        match resolve(doc, cm_obj.clone())? {
+                                                                                            PdfObj.Stream { dict, data_start, data_len } => {
+                                                                                                cid_map = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                                                                                            },
+                                                                                            _ => (),
+                                                                                        }
+                                                                                    },
+                                                                                    Option.None => (),
+                                                                                }
+                                                                                match dict_get(cfd, "FontDescriptor") {
+                                                                                    Option.Some(fdo) => {
+                                                                                        match resolve(doc, fdo.clone())? {
+                                                                                            PdfObj.Dict(fdd) => {
+                                                                                                match dict_get(fdd, "FontFile2") {
+                                                                                                    Option.Some(ff) => {
+                                                                                                        let fbytes = get_stream_bytes(doc, ff.clone())?
+                                                                                                        loaded_ttf = parse_ttf(move fbytes)
+                                                                                                    },
+                                                                                                    Option.None => (),
+                                                                                                }
+                                                                                            },
+                                                                                            _ => (),
+                                                                                        }
+                                                                                    },
+                                                                                    Option.None => (),
+                                                                                }
+                                                                            },
+                                                                            _ => (),
+                                                                        }
+                                                                    }
+                                                                },
+                                                                _ => (),
+                                                            }
+                                                        } else {
+                                                            match dict_get(fdef, "FontDescriptor") {
+                                                                Option.Some(fdo) => {
+                                                                    match resolve(doc, fdo.clone())? {
+                                                                        PdfObj.Dict(fdd) => {
+                                                                            match dict_get(fdd, "FontFile2") {
+                                                                                Option.Some(ff) => {
+                                                                                    let fbytes = get_stream_bytes(doc, ff.clone())?
+                                                                                    loaded_ttf = parse_ttf(move fbytes)
+                                                                                },
+                                                                                Option.None => (),
+                                                                            }
+                                                                        },
+                                                                        _ => (),
+                                                                    }
+                                                                },
+                                                                Option.None => (),
+                                                            }
+                                                        }
+                                                    },
+                                                    Option.None => (),
+                                                }
+                                            },
+                                            _ => (),
+                                        }
+                                        let empty_w: Vec<f64> = []
+                                        fonts.push(FontEntry {
+                                            name: fname,
+                                            ttf: loaded_ttf,
+                                            is_cid: is_cid,
+                                            cid_to_gid: cid_map,
+                                            tounicode: tounicode_opt,
+                                            widths: empty_w,
+                                        })
+                                        fi = fi + 1
+                                    }
+                                },
+                                _ => (),
+                            }
+                        },
+                        Option.None => (),
+                    }
+                },
+                _ => (),
+            }
+        },
+    }
+    (fonts, gs_list, xobjs)
+}
+
+fn cmyk_to_rgb(c: f64, m: f64, y: f64, k: f64) -> Color {
+    Color {
+        r: clamp01((1.0 - c) * (1.0 - k)),
+        g: clamp01((1.0 - m) * (1.0 - k)),
+        b: clamp01((1.0 - y) * (1.0 - k)),
+    }
+}
+
+fn sample_image_bilinear(img: DecodedImage, fx: f64, fy: f64) -> (f64, f64, f64, f64) {
+    match img.data {
+        ImgData.Mono1Bit(_) => {
+            let sx = fx.to_u64()
+            let sy = fy.to_u64()
+            return img_sample_rgb(img, sx, sy)
+        },
+        _ => {
+            let x0 = fx.to_u64()
+            let y0 = fy.to_u64()
+            let x1 = if x0 + 1 < img.width { x0 + 1 } else { x0 }
+            let y1 = if y0 + 1 < img.height { y0 + 1 } else { y0 }
+            let tx = fx - x0.to_f64()
+            let ty = fy - y0.to_f64()
+            let (r00, g00, b00, a00) = img_sample_rgb(img, x0, y0)
+            let (r10, g10, b10, a10) = img_sample_rgb(img, x1, y0)
+            let (r01, g01, b01, a01) = img_sample_rgb(img, x0, y1)
+            let (r11, g11, b11, a11) = img_sample_rgb(img, x1, y1)
+            let w00 = (1.0 - tx) * (1.0 - ty)
+            let w10 = tx * (1.0 - ty)
+            let w01 = (1.0 - tx) * ty
+            let w11 = tx * ty
+            (
+                r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11,
+                g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11,
+                b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11,
+                a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11,
+            )
+        },
+    }
+}
+
+fn draw_image_to_pixmap(
+    mut pm: Pixmap,
+    img: DecodedImage,
+    is_mask: bool,
+    gs: GState,
+    viewport: Mat,
+) {
+    let m = mat_mul(gs.ctm, viewport)
+    let inv_opt = mat_invert(m)
+    let inv = match inv_opt {
+        Option.Some(im) => im,
+        Option.None => return (),
+    }
+    let (p0x, p0y) = mat_apply(m, 0.0, 0.0)
+    let (p1x, p1y) = mat_apply(m, 1.0, 0.0)
+    let (p2x, p2y) = mat_apply(m, 1.0, 1.0)
+    let (p3x, p3y) = mat_apply(m, 0.0, 1.0)
+    let min_x = p0x
+    let max_x = p0x
+    let min_y = p0y
+    let max_y = p0y
+    if p1x < min_x { min_x = p1x }
+    if p2x < min_x { min_x = p2x }
+    if p3x < min_x { min_x = p3x }
+    if p1x > max_x { max_x = p1x }
+    if p2x > max_x { max_x = p2x }
+    if p3x > max_x { max_x = p3x }
+    if p1y < min_y { min_y = p1y }
+    if p2y < min_y { min_y = p2y }
+    if p3y < min_y { min_y = p3y }
+    if p1y > max_y { max_y = p1y }
+    if p2y > max_y { max_y = p2y }
+    if p3y > max_y { max_y = p3y }
+
+    if min_x < gs.clip.x0 { min_x = gs.clip.x0 }
+    if max_x > gs.clip.x1 { max_x = gs.clip.x1 }
+    if min_y < gs.clip.y0 { min_y = gs.clip.y0 }
+    if max_y > gs.clip.y1 { max_y = gs.clip.y1 }
+
+    let x0: i64 = if min_x < 0.0 { 0 } else { min_x.to_i64() }
+    let x1: i64 = if max_x >= pm.width.to_f64() { pm.width.to_i64() - 1 } else { max_x.to_i64() }
+    let y0: i64 = if min_y < 0.0 { 0 } else { min_y.to_i64() }
+    let y1: i64 = if max_y >= pm.height.to_f64() { pm.height.to_i64() - 1 } else { max_y.to_i64() }
+    if x1 < x0 || y1 < y0 { return () }
+
+    let iw = img.width.to_f64()
+    let ih = img.height.to_f64()
+    let y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            let (u, v) = mat_apply(inv, x.to_f64() + 0.5, y.to_f64() + 0.5)
+            if u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0 {
+                let fx = u * iw
+                let fy = (1.0 - v) * ih
+                let (r, g, b, a) = sample_image_bilinear(img, fx, fy)
+                if is_mask {
+                    if a > 0.0 {
+                        blend_pixel_clipped(mut pm, x.to_u64(), y.to_u64(), gs.fill, gs.fill_alpha * a, gs.clip)
+                    }
+                } else {
+                    blend_pixel_clipped(mut pm, x.to_u64(), y.to_u64(), Color { r: r, g: g, b: b }, gs.fill_alpha, gs.clip)
+                }
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn draw_text_bytes(
+    mut pm: Pixmap,
+    raw: [u8],
+    gs: GState,
+    fonts: [FontEntry],
+    mut cache: GlyphCache,
+    mut tm: Mat,
+    viewport: Mat,
+) -> Mat {
+    if gs.font_idx < 0 || gs.font_idx.to_u64() >= fonts.len() {
+        return tm
+    }
+    let fidx = gs.font_idx.to_u64()
+    let fentry = fonts[fidx]
+    match fentry.ttf {
+        Option.None => return tm,
+        Option.Some(ttf) => {
+            let fsize = gs.font_size
+            let hscale = gs.horiz_scale / 100.0
+            let step: u64 = if fentry.is_cid { 2 } else { 1 }
+            let i: u64 = 0
+            while i + step <= raw.len() {
+                let code: u64 = if fentry.is_cid {
+                    (raw[i].to_u64() << 8) | raw[i + 1].to_u64()
+                } else {
+                    raw[i].to_u64()
+                }
+                let gid: u64 = if fentry.is_cid {
+                    if fentry.cid_to_gid.len() >= (code + 1) * 2 {
+                        (fentry.cid_to_gid[code * 2].to_u64() << 8) | fentry.cid_to_gid[code * 2 + 1].to_u64()
+                    } else {
+                        code
+                    }
+                } else {
+                    let mapped_cp = code
+                    match fentry.tounicode {
+                        Option.Some(cm) => {
+                            match cm.map.lookup(code) {
+                                Option.Some(s) => {
+                                    if s.len() > 0 {
+                                        let dec = std.text.decode_char(s, 0)
+                                        mapped_cp = dec.c.to_u64()
+                                    }
+                                },
+                                Option.None => (),
+                            }
+                        },
+                        Option.None => (),
+                    }
+                    ttf_lookup_gid(ttf, mapped_cp)
+                }
+                let (unit_segs, adv) = glyph_cache_get_or_load(mut cache, fidx, ttf, gid)
+                if gs.render_mode != 3 && unit_segs.len() > 0 {
+                    let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
+                    let m = mat_mul(mat_mul(mat_mul(trm, tm), gs.ctm), viewport)
+                    let p_segs: Vec<Seg> = Vec.with_capacity<Seg>(unit_segs.len())
+                    let si: u64 = 0
+                    while si < unit_segs.len() {
+                        let s = unit_segs[si]
+                        let (x0, y0) = mat_apply(m, s.x0, s.y0)
+                        let (x1, y1) = mat_apply(m, s.x1, s.y1)
+                        p_segs.push(Seg { x0: x0, y0: y0, x1: x1, y1: y1 })
+                        si = si + 1
+                    }
+                    fill_segments_aa(mut pm, p_segs, gs.fill, gs.fill_alpha, false, gs.clip)
+                }
+                let ws = if code == 32 { gs.word_space } else { 0.0 }
+                let tx = (adv * fsize + gs.char_space + ws) * hscale
+                let adv_m = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: tx, f: 0.0 }
+                tm = mat_mul(adv_m, tm)
+                i = i + step
+            }
+            return tm
+        },
+    }
+}
+
+fn execute_xobject(
+    doc: PdfDoc,
+    mut pm: Pixmap,
+    xobj_ref: PdfObj,
+    parent_gs: GState,
+    parent_fonts: [FontEntry],
+    parent_gs_list: [GsEntry],
+    parent_xobjs: [XObjEntry],
+    mut cache: GlyphCache,
+    viewport: Mat,
+    depth: u64,
+) fails { PdfError } {
+    if depth > 8 { return () }
+    let resolved = resolve(doc, xobj_ref)?
+    match resolved {
+        PdfObj.Stream { dict, data_start, data_len } => {
+            let subtype = dict_get_name(dict, "Subtype")
+            match subtype {
+                Option.Some(st) => {
+                    if st == "Image" {
+                        let iw = match dict_get_int(dict, "Width") { Option.Some(x) => x.to_u64(), Option.None => return () }
+                        let ih = match dict_get_int(dict, "Height") { Option.Some(x) => x.to_u64(), Option.None => return () }
+                        let bpc = match dict_get_int(dict, "BitsPerComponent") { Option.Some(x) => x.to_u64(), Option.None => 8 }
+                        let is_mask = match dict_get(dict, "ImageMask") {
+                            Option.Some(PdfObj.Bool(b)) => b,
+                            _ => false,
+                        }
+                        let cs = match dict_get_name(dict, "ColorSpace") {
+                            Option.Some(c) => c,
+                            Option.None => "DeviceRGB",
+                        }
+                        let filter = dict_get_name(dict, "Filter")
+                        let raw_slice = doc.bytes[data_start..(data_start + data_len)]
+                        let img_opt: Option<DecodedImage> = match filter {
+                            Option.Some(f) => {
+                                if f == "CCITTFaxDecode" || f == "CCF" {
+                                    let k_val: i64 = 0
+                                    let black_is_1 = false
+                                    match dict_get(dict, "DecodeParms") {
+                                        Option.Some(PdfObj.Dict(dp)) => {
+                                            match dict_get_int(dp, "K") { Option.Some(kv) => k_val = kv, Option.None => () }
+                                            match dict_get(dp, "BlackIs1") { Option.Some(PdfObj.Bool(b)) => black_is_1 = b, _ => () }
+                                        },
+                                        _ => (),
+                                    }
+                                    if k_val < 0 {
+                                        Option.Some(decode_ccitt_g4(raw_slice, iw, ih, black_is_1))
+                                    } else {
+                                        Option.Some(decode_ccitt_g3_1d(raw_slice, iw, ih))
+                                    }
+                                } else if f == "DCTDecode" || f == "DCT" {
+                                    decode_jpeg(raw_slice)
+                                } else if f == "FlateDecode" || f == "Fl" || f == "ASCIIHexDecode" || f == "AHx" || f == "ASCII85Decode" || f == "A85" || f == "RunLengthDecode" || f == "RL" || f == "LZWDecode" || f == "LZW" {
+                                    let dec = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                                    Option.Some(decode_raw_image(dec, iw, ih, bpc, cs, is_mask))
+                                } else {
+                                    Option.None
+                                }
+                            },
+                            Option.None => {
+                                Option.Some(decode_raw_image(raw_slice, iw, ih, bpc, cs, is_mask))
+                            },
+                        }
+                        match img_opt {
+                            Option.Some(img) => draw_image_to_pixmap(mut pm, img, is_mask, parent_gs, viewport),
+                            Option.None => (),
+                        }
+                    } else if st == "Form" {
+                        let fgs = parent_gs
+                        match dict_get(dict, "Matrix") {
+                            Option.Some(PdfObj.Array(arr)) => {
+                                if arr.len() >= 6 {
+                                    let fm = Mat {
+                                        a: obj_as_f64(arr[0]),
+                                        b: obj_as_f64(arr[1]),
+                                        c: obj_as_f64(arr[2]),
+                                        d: obj_as_f64(arr[3]),
+                                        e: obj_as_f64(arr[4]),
+                                        f: obj_as_f64(arr[5]),
+                                    }
+                                    fgs.ctm = mat_mul(fm, fgs.ctm)
+                                }
+                            },
+                            _ => (),
+                        }
+                        let stream_bytes = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                        let (ff, fg, fx) = load_resources_from_dict(doc, dict)?
+                        let use_fonts = if ff.len() > 0 { ff } else { parent_fonts.to_vec() }
+                        let use_gs = if fg.len() > 0 { fg } else { parent_gs_list.to_vec() }
+                        let use_xobjs = if fx.len() > 0 { fx } else { parent_xobjs.to_vec() }
+                        execute_content_stream(doc, mut pm, stream_bytes, fgs, use_fonts, use_gs, use_xobjs, mut cache, viewport, depth + 1)?
+                    }
+                },
+                Option.None => (),
+            }
+        },
+        _ => (),
+    }
+}
+
+fn push_cubic(mut path: Vec<Seg>, m: Mat, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
+    let (px, py) = mat_apply(m, x0, y0)
+    let step: u64 = 1
+    while step <= 10 {
+        let t = step.to_f64() / 10.0
+        let u = 1.0 - t
+        let bx = u*u*u*x0 + 3.0*u*u*t*x1 + 3.0*u*t*t*x2 + t*t*t*x3
+        let by = u*u*u*y0 + 3.0*u*u*t*y1 + 3.0*u*t*t*y2 + t*t*t*y3
+        let (qx, qy) = mat_apply(m, bx, by)
+        path.push(Seg { x0: px, y0: py, x1: qx, y1: qy })
+        px = qx
+        py = qy
+        step = step + 1
+    }
+}
+
+fn execute_content_stream(
+    doc: PdfDoc,
+    mut pm: Pixmap,
+    content: [u8],
+    init_gs: GState,
+    fonts: [FontEntry],
+    gs_list: [GsEntry],
+    xobjs: [XObjEntry],
+    mut cache: GlyphCache,
+    viewport: Mat,
+    depth: u64,
+) fails { PdfError } {
+    let ops = parse_content_ops(content)
+    let stack: Vec<GState> = []
+    let gs = init_gs
+    let path: Vec<Seg> = []
+    let is_simple_rect = false
+    let rect_x0: f64 = 0.0
+    let rect_y0: f64 = 0.0
+    let rect_x1: f64 = 0.0
+    let rect_y1: f64 = 0.0
+    let pending_clip = false
+    let cur_x: f64 = 0.0
+    let cur_y: f64 = 0.0
+    let start_x: f64 = 0.0
+    let start_y: f64 = 0.0
+    let tm = mat_identity()
+    let tlm = mat_identity()
+
+    let oi: u64 = 0
+    while oi < ops.len() {
+        let op = ops[oi]
+        let nm = op.name
+        let args = op.args
+        if nm == "q" {
+            stack.push(gs)
+        } else if nm == "Q" {
+            if stack.len() > 0 {
+                gs = stack.pop() ?? init_gs
+            }
+        } else if nm == "cm" {
+            if args.len() >= 6 {
+                let m = Mat {
+                    a: obj_as_f64(args[0]),
+                    b: obj_as_f64(args[1]),
+                    c: obj_as_f64(args[2]),
+                    d: obj_as_f64(args[3]),
+                    e: obj_as_f64(args[4]),
+                    f: obj_as_f64(args[5]),
+                }
+                gs.ctm = mat_mul(m, gs.ctm)
+            }
+        } else if nm == "gs" {
+            if args.len() >= 1 {
+                match args[0] {
+                    PdfObj.Name(gn) => {
+                        match find_gs(gs_list, gn) {
+                            Option.Some(ge) => {
+                                match ge.ca { Option.Some(a) => gs.fill_alpha = a, Option.None => () }
+                                match ge.ca_stroke { Option.Some(a) => gs.stroke_alpha = a, Option.None => () }
+                            },
+                            Option.None => (),
+                        }
+                    },
+                    _ => (),
+                }
+            }
+        } else if nm == "w" {
+            if args.len() >= 1 { gs.line_width = obj_as_f64(args[0]) }
+        } else if nm == "J" {
+            if args.len() >= 1 { gs.line_cap = obj_as_f64(args[0]).to_i64() }
+        } else if nm == "j" {
+            if args.len() >= 1 { gs.line_join = obj_as_f64(args[0]).to_i64() }
+        } else if nm == "rg" {
+            if args.len() >= 3 {
+                gs.fill = Color { r: obj_as_f64(args[0]), g: obj_as_f64(args[1]), b: obj_as_f64(args[2]) }
+            }
+        } else if nm == "RG" {
+            if args.len() >= 3 {
+                gs.stroke = Color { r: obj_as_f64(args[0]), g: obj_as_f64(args[1]), b: obj_as_f64(args[2]) }
+            }
+        } else if nm == "g" {
+            if args.len() >= 1 {
+                let v = obj_as_f64(args[0])
+                gs.fill = Color { r: v, g: v, b: v }
+            }
+        } else if nm == "G" {
+            if args.len() >= 1 {
+                let v = obj_as_f64(args[0])
+                gs.stroke = Color { r: v, g: v, b: v }
+            }
+        } else if nm == "k" {
+            if args.len() >= 4 {
+                gs.fill = cmyk_to_rgb(obj_as_f64(args[0]), obj_as_f64(args[1]), obj_as_f64(args[2]), obj_as_f64(args[3]))
+            }
+        } else if nm == "K" {
+            if args.len() >= 4 {
+                gs.stroke = cmyk_to_rgb(obj_as_f64(args[0]), obj_as_f64(args[1]), obj_as_f64(args[2]), obj_as_f64(args[3]))
+            }
+        } else if nm == "scn" || nm == "sc" {
+            if args.len() == 1 {
+                let v = obj_as_f64(args[0])
+                gs.fill = Color { r: v, g: v, b: v }
+            } else if args.len() == 3 {
+                gs.fill = Color { r: obj_as_f64(args[0]), g: obj_as_f64(args[1]), b: obj_as_f64(args[2]) }
+            } else if args.len() == 4 {
+                gs.fill = cmyk_to_rgb(obj_as_f64(args[0]), obj_as_f64(args[1]), obj_as_f64(args[2]), obj_as_f64(args[3]))
+            }
+        } else if nm == "SCN" || nm == "SC" {
+            if args.len() == 1 {
+                let v = obj_as_f64(args[0])
+                gs.stroke = Color { r: v, g: v, b: v }
+            } else if args.len() == 3 {
+                gs.stroke = Color { r: obj_as_f64(args[0]), g: obj_as_f64(args[1]), b: obj_as_f64(args[2]) }
+            } else if args.len() == 4 {
+                gs.stroke = cmyk_to_rgb(obj_as_f64(args[0]), obj_as_f64(args[1]), obj_as_f64(args[2]), obj_as_f64(args[3]))
+            }
+        } else if nm == "m" {
+            if args.len() >= 2 {
+                is_simple_rect = false
+                cur_x = obj_as_f64(args[0])
+                cur_y = obj_as_f64(args[1])
+                start_x = cur_x
+                start_y = cur_y
+            }
+        } else if nm == "l" {
+            if args.len() >= 2 {
+                is_simple_rect = false
+                let nx = obj_as_f64(args[0])
+                let ny = obj_as_f64(args[1])
+                let m = mat_mul(gs.ctm, viewport)
+                let (p0x, p0y) = mat_apply(m, cur_x, cur_y)
+                let (p1x, p1y) = mat_apply(m, nx, ny)
+                path.push(Seg { x0: p0x, y0: p0y, x1: p1x, y1: p1y })
+                cur_x = nx
+                cur_y = ny
+            }
+        } else if nm == "c" {
+            if args.len() >= 6 {
+                is_simple_rect = false
+                let x3 = obj_as_f64(args[4])
+                let y3 = obj_as_f64(args[5])
+                let m = mat_mul(gs.ctm, viewport)
+                push_cubic(mut path, m, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), obj_as_f64(args[2]), obj_as_f64(args[3]), x3, y3)
+                cur_x = x3
+                cur_y = y3
+            }
+        } else if nm == "v" {
+            // Cubic Bezier where first control point == current point
+            if args.len() >= 4 {
+                is_simple_rect = false
+                let x3 = obj_as_f64(args[2])
+                let y3 = obj_as_f64(args[3])
+                let m = mat_mul(gs.ctm, viewport)
+                push_cubic(mut path, m, cur_x, cur_y, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), x3, y3)
+                cur_x = x3
+                cur_y = y3
+            }
+        } else if nm == "y" {
+            // Cubic Bezier where second control point == end point
+            if args.len() >= 4 {
+                is_simple_rect = false
+                let x3 = obj_as_f64(args[2])
+                let y3 = obj_as_f64(args[3])
+                let m = mat_mul(gs.ctm, viewport)
+                push_cubic(mut path, m, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), x3, y3, x3, y3)
+                cur_x = x3
+                cur_y = y3
+            }
+        } else if nm == "h" {
+            is_simple_rect = false
+            let m = mat_mul(gs.ctm, viewport)
+            let (p0x, p0y) = mat_apply(m, cur_x, cur_y)
+            let (p1x, p1y) = mat_apply(m, start_x, start_y)
+            path.push(Seg { x0: p0x, y0: p0y, x1: p1x, y1: p1y })
+            cur_x = start_x
+            cur_y = start_y
+        } else if nm == "re" {
+            if args.len() >= 4 {
+                let x = obj_as_f64(args[0])
+                let y = obj_as_f64(args[1])
+                let w = obj_as_f64(args[2])
+                let h = obj_as_f64(args[3])
+                let m = mat_mul(gs.ctm, viewport)
+                let (p0x, p0y) = mat_apply(m, x, y)
+                let (p1x, p1y) = mat_apply(m, x + w, y)
+                let (p2x, p2y) = mat_apply(m, x + w, y + h)
+                let (p3x, p3y) = mat_apply(m, x, y + h)
+                if path.len() == 0 && (m.b > -0.0001 && m.b < 0.0001) && (m.c > -0.0001 && m.c < 0.0001) {
+                    is_simple_rect = true
+                    rect_x0 = p0x
+                    rect_y0 = p0y
+                    rect_x1 = p2x
+                    rect_y1 = p2y
+                } else {
+                    is_simple_rect = false
+                }
+                path.push(Seg { x0: p0x, y0: p0y, x1: p1x, y1: p1y })
+                path.push(Seg { x0: p1x, y0: p1y, x1: p2x, y1: p2y })
+                path.push(Seg { x0: p2x, y0: p2y, x1: p3x, y1: p3y })
+                path.push(Seg { x0: p3x, y0: p3y, x1: p0x, y1: p0y })
+                cur_x = x
+                cur_y = y
+                start_x = x
+                start_y = y
+            }
+        } else if nm == "W" || nm == "W*" {
+            pending_clip = true
+        } else if nm == "f" || nm == "F" {
+            if is_simple_rect {
+                fill_rect_fast(mut pm, rect_x0, rect_y0, rect_x1, rect_y1, gs.fill, gs.fill_alpha, gs.clip)
+            } else {
+                fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, false, gs.clip)
+            }
+            if pending_clip {
+                match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
+                pending_clip = false
+            }
+            path.clear()
+            is_simple_rect = false
+        } else if nm == "f*" {
+            if is_simple_rect {
+                fill_rect_fast(mut pm, rect_x0, rect_y0, rect_x1, rect_y1, gs.fill, gs.fill_alpha, gs.clip)
+            } else {
+                fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, true, gs.clip)
+            }
+            if pending_clip {
+                match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
+                pending_clip = false
+            }
+            path.clear()
+            is_simple_rect = false
+        } else if nm == "S" || nm == "s" {
+            let m = mat_mul(gs.ctm, viewport)
+            let sx = approx_sqrt(m.a * m.a + m.b * m.b)
+            stroke_segments_aa(mut pm, path, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
+            if pending_clip {
+                match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
+                pending_clip = false
+            }
+            path.clear()
+            is_simple_rect = false
+        } else if nm == "B" || nm == "b" {
+            if is_simple_rect {
+                fill_rect_fast(mut pm, rect_x0, rect_y0, rect_x1, rect_y1, gs.fill, gs.fill_alpha, gs.clip)
+            } else {
+                fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, false, gs.clip)
+            }
+            let m = mat_mul(gs.ctm, viewport)
+            let sx = approx_sqrt(m.a * m.a + m.b * m.b)
+            stroke_segments_aa(mut pm, path, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
+            if pending_clip {
+                match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
+                pending_clip = false
+            }
+            path.clear()
+            is_simple_rect = false
+        } else if nm == "B*" || nm == "b*" {
+            if is_simple_rect {
+                fill_rect_fast(mut pm, rect_x0, rect_y0, rect_x1, rect_y1, gs.fill, gs.fill_alpha, gs.clip)
+            } else {
+                fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, true, gs.clip)
+            }
+            let m = mat_mul(gs.ctm, viewport)
+            let sx = approx_sqrt(m.a * m.a + m.b * m.b)
+            stroke_segments_aa(mut pm, path, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
+            if pending_clip {
+                match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
+                pending_clip = false
+            }
+            path.clear()
+            is_simple_rect = false
+        } else if nm == "n" {
+            if pending_clip {
+                match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
+                pending_clip = false
+            }
+            path.clear()
+            is_simple_rect = false
+        } else if nm == "Do" {
+            if args.len() >= 1 {
+                match args[0] {
+                    PdfObj.Name(xnm) => {
+                        match find_xobj(xobjs, xnm) {
+                            Option.Some(xref_obj) => {
+                                execute_xobject(doc, mut pm, xref_obj, gs, fonts, gs_list, xobjs, mut cache, viewport, depth)?
+                            },
+                            Option.None => (),
+                        }
+                    },
+                    _ => (),
+                }
+            }
+        } else if nm == "BT" {
+            tm = mat_identity()
+            tlm = mat_identity()
+        } else if nm == "ET" {
+            ()
+        } else if nm == "Tm" {
+            if args.len() >= 6 {
+                tm = Mat {
+                    a: obj_as_f64(args[0]),
+                    b: obj_as_f64(args[1]),
+                    c: obj_as_f64(args[2]),
+                    d: obj_as_f64(args[3]),
+                    e: obj_as_f64(args[4]),
+                    f: obj_as_f64(args[5]),
+                }
+                tlm = tm
+            }
+        } else if nm == "Td" {
+            if args.len() >= 2 {
+                let tx = obj_as_f64(args[0])
+                let ty = obj_as_f64(args[1])
+                tlm = mat_mul(Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: tx, f: ty }, tlm)
+                tm = tlm
+            }
+        } else if nm == "TD" {
+            if args.len() >= 2 {
+                let tx = obj_as_f64(args[0])
+                let ty = obj_as_f64(args[1])
+                gs.leading = -ty
+                tlm = mat_mul(Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: tx, f: ty }, tlm)
+                tm = tlm
+            }
+        } else if nm == "T*" {
+            tlm = mat_mul(Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: -gs.leading }, tlm)
+            tm = tlm
+        } else if nm == "Tf" {
+            if args.len() >= 2 {
+                match args[0] {
+                    PdfObj.Name(fnm) => { gs.font_idx = find_font_idx(fonts, fnm) },
+                    _ => (),
+                }
+                gs.font_size = obj_as_f64(args[1])
+            }
+        } else if nm == "Tc" {
+            if args.len() >= 1 { gs.char_space = obj_as_f64(args[0]) }
+        } else if nm == "Tw" {
+            if args.len() >= 1 { gs.word_space = obj_as_f64(args[0]) }
+        } else if nm == "Tz" {
+            if args.len() >= 1 { gs.horiz_scale = obj_as_f64(args[0]) }
+        } else if nm == "TL" {
+            if args.len() >= 1 { gs.leading = obj_as_f64(args[0]) }
+        } else if nm == "Tr" {
+            if args.len() >= 1 { gs.render_mode = obj_as_f64(args[0]).to_i64() }
+        } else if nm == "Ts" {
+            if args.len() >= 1 { gs.rise = obj_as_f64(args[0]) }
+        } else if nm == "Tj" {
+            if args.len() >= 1 {
+                match args[0] {
+                    PdfObj.Str(sbytes) => {
+                        tm = draw_text_bytes(mut pm, sbytes, gs, fonts, mut cache, mut tm, viewport)
+                    },
+                    _ => (),
+                }
+            }
+        } else if nm == "TJ" {
+            if args.len() >= 1 {
+                match args[0] {
+                    PdfObj.Array(arr) => {
+                        let ai: u64 = 0
+                        while ai < arr.len() {
+                            match arr[ai] {
+                                PdfObj.Str(sbytes) => {
+                                    tm = draw_text_bytes(mut pm, sbytes, gs, fonts, mut cache, mut tm, viewport)
+                                },
+                                PdfObj.Int(n) => {
+                                    let tx = -(n.to_f64() / 1000.0) * gs.font_size * (gs.horiz_scale / 100.0)
+                                    tm = mat_mul(Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: tx, f: 0.0 }, tm)
+                                },
+                                PdfObj.Real(x) => {
+                                    let tx = -(x / 1000.0) * gs.font_size * (gs.horiz_scale / 100.0)
+                                    tm = mat_mul(Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: tx, f: 0.0 }, tm)
+                                },
+                                _ => (),
+                            }
+                            ai = ai + 1
+                        }
+                    },
+                    _ => (),
+                }
+            }
+        }
+        oi = oi + 1
+    }
+}
+
+fn page_box_and_rotate(doc: PdfDoc, pd: [DictEntry]) -> (f64, f64, f64, f64, i64) fails { PdfError } {
+    let mb_x0: f64 = 0.0
+    let mb_y0: f64 = 0.0
+    let mb_x1: f64 = 595.28
+    let mb_y1: f64 = 841.89
+    let box_obj = page_get_inherited(doc, pd, "CropBox")?
+    if box_obj.is_none() {
+        box_obj = page_get_inherited(doc, pd, "MediaBox")?
+    }
+    match box_obj {
+        Option.Some(PdfObj.Array(mb)) => {
+            if mb.len() >= 4 {
+                mb_x0 = obj_as_f64(mb[0])
+                mb_y0 = obj_as_f64(mb[1])
+                mb_x1 = obj_as_f64(mb[2])
+                mb_y1 = obj_as_f64(mb[3])
+            }
+        },
+        _ => (),
+    }
+    let rot: i64 = match page_get_inherited(doc, pd, "Rotate")? {
+        Option.Some(PdfObj.Int(r)) => ((r % 360) + 360) % 360,
+        _ => 0,
+    }
+    (mb_x0, mb_y0, mb_x1, mb_y1, rot)
+}
+
+pub fn page_size_pt(doc: PdfDoc, page_index: u64) -> (f64, f64) fails { PdfError } {
+    let pages = get_page_refs(doc)?
+    if page_index >= pages.len() {
+        fail PdfError { msg: "page index out of range", at: 0 }
+    }
+    let pobj = get_object(doc, pages[page_index].num)?
+    let pd = match pobj {
+        PdfObj.Dict(d) => d,
+        _ => fail PdfError { msg: "page not a dict", at: 0 },
+    }
+    let (x0, y0, x1, y1, rot) = page_box_and_rotate(doc, pd)?
+    let w = x1 - x0
+    let h = y1 - y0
+    if rot == 90 || rot == 270 { (h, w) } else { (w, h) }
+}
+
+pub fn render_page_tile_to_pixmap(
+    doc: PdfDoc,
+    page_index: u64,
+    dpi: f64,
+    tile_x: u64,
+    tile_y: u64,
+    tile_w: u64,
+    tile_h: u64,
+) -> Pixmap fails { PdfError } {
+    let pages = get_page_refs(doc)?
+    if page_index >= pages.len() {
+        fail PdfError { msg: "page index out of range", at: 0 }
+    }
+    let pobj = get_object(doc, pages[page_index].num)?
+    let pd = match pobj {
+        PdfObj.Dict(d) => d,
+        _ => fail PdfError { msg: "page not a dict", at: 0 },
+    }
+    let (mb_x0, mb_y0, mb_x1, mb_y1, rot) = page_box_and_rotate(doc, pd)?
+    let scale = dpi / 72.0
+    let pm = pixmap_white(tile_w, tile_h)
+    let base_vp = Mat {
+        a: scale,
+        b: 0.0,
+        c: 0.0,
+        d: -scale,
+        e: -mb_x0 * scale,
+        f: mb_y1 * scale,
+    }
+    let pw = (mb_x1 - mb_x0) * scale
+    let ph = (mb_y1 - mb_y0) * scale
+    let rot_vp = if rot == 90 {
+        mat_mul(base_vp, Mat { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: ph, f: 0.0 })
+    } else if rot == 180 {
+        mat_mul(base_vp, Mat { a: -1.0, b: 0.0, c: 0.0, d: -1.0, e: pw, f: ph })
+    } else if rot == 270 {
+        mat_mul(base_vp, Mat { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: 0.0, f: pw })
+    } else {
+        base_vp
+    }
+    let viewport = Mat {
+        a: rot_vp.a,
+        b: rot_vp.b,
+        c: rot_vp.c,
+        d: rot_vp.d,
+        e: rot_vp.e - tile_x.to_f64(),
+        f: rot_vp.f - tile_y.to_f64(),
+    }
+    let (fonts, gs_list, xobjs) = load_resources_from_dict(doc, pd)?
+    let content = get_page_contents(doc, pd)?
+    let cache = glyph_cache_new()
+    let init_gs = default_gstate(tile_w.to_f64(), tile_h.to_f64())
+    execute_content_stream(doc, mut pm, content, init_gs, fonts, gs_list, xobjs, mut cache, viewport, 0)?
+    pm
+}
+
+pub fn render_page_to_pixmap(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fails { PdfError } {
+    let (w_pt, h_pt) = page_size_pt(doc, page_index)?
+    let scale = dpi / 72.0
+    let pw = (w_pt * scale + 0.5).to_u64()
+    let ph = (h_pt * scale + 0.5).to_u64()
+    render_page_tile_to_pixmap(doc, page_index, dpi, 0, 0, pw, ph)?
+}
+
+// ============================================================
+// Bounded-Memory Viewer Session API (LRU Tile Cache)
+// ============================================================
+
+struct TileCacheEntry {
+    key: str,
+    pixmap: Pixmap,
+    bytes: u64,
+}
+
+pub struct PdfSession {
+    pub doc: PdfDoc,
+    pub pages: Vec<ObjRef>,
+    pub max_cache_bytes: u64,
+    pub used_cache_bytes: u64,
+    tiles: Vec<TileCacheEntry>,
+}
+
+pub fn open_session(move bytes: Vec<u8>, max_cache_bytes: u64) -> PdfSession fails { PdfError } {
+    let doc = load_pdf(move bytes)?
+    let pages = get_page_refs(doc)?
+    PdfSession {
+        doc: doc,
+        pages: pages,
+        max_cache_bytes: max_cache_bytes,
+        used_cache_bytes: 0,
+        tiles: [],
+    }
+}
+
+pub fn session_page_count(s: PdfSession) -> u64 {
+    s.pages.len()
+}
+
+pub fn session_page_size(s: PdfSession, page_index: u64) -> (f64, f64) fails { PdfError } {
+    page_size_pt(s.doc, page_index)?
+}
+
+pub fn session_extract_text(s: PdfSession, page_index: u64) -> str fails { PdfError } {
+    extract_page_text(s.doc, page_index)?
+}
+
+pub fn session_render_tile(
+    mut s: PdfSession,
+    page_index: u64,
+    dpi: f64,
+    tile_x: u64,
+    tile_y: u64,
+    tile_w: u64,
+    tile_h: u64,
+) -> Pixmap fails { PdfError } {
+    let key = "${page_index}:${dpi}:${tile_x}:${tile_y}:${tile_w}:${tile_h}"
+    let i: u64 = 0
+    while i < s.tiles.len() {
+        if s.tiles[i].key == key {
+            return Pixmap {
+                width: s.tiles[i].pixmap.width,
+                height: s.tiles[i].pixmap.height,
+                rgb: s.tiles[i].pixmap.rgb.clone(),
+            }
+        }
+        i = i + 1
+    }
+    let pm = render_page_tile_to_pixmap(s.doc, page_index, dpi, tile_x, tile_y, tile_w, tile_h)?
+    let cost = pm.rgb.len()
+    if s.max_cache_bytes > 0 && cost <= s.max_cache_bytes {
+        while s.used_cache_bytes + cost > s.max_cache_bytes && s.tiles.len() > 0 {
+            let old_cost = s.tiles[0].bytes
+            // Shift left to evict oldest entry
+            let k: u64 = 0
+            while k + 1 < s.tiles.len() {
+                s.tiles[k] = s.tiles[k + 1].clone()
+                k = k + 1
+            }
+            let _: Option<TileCacheEntry> = try { Option.Some(s.tiles.pop()?) } catch { _ => Option.None }
+            s.used_cache_bytes = if s.used_cache_bytes >= old_cost { s.used_cache_bytes - old_cost } else { 0 }
+        }
+        s.used_cache_bytes = s.used_cache_bytes + cost
+        s.tiles.push(TileCacheEntry {
+            key: key,
+            pixmap: Pixmap { width: pm.width, height: pm.height, rgb: pm.rgb.clone() },
+            bytes: cost,
+        })
+    }
+    pm
+}

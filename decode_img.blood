@@ -1,0 +1,1021 @@
+namespace pageblood
+
+// Pure-Blood image decoders for PDF Image XObjects:
+// - CCITT Group 4 (T.6 / MMR) 1-bit bi-level fast path
+// - Baseline JPEG (DCTDecode / SOF0)
+// - Uncompressed / FlateDecode raw image unpacking
+
+pub enum ImgData {
+    // Packed 1-bit-per-pixel MSB-first (row stride = (width + 7) / 8).
+    // Bit 1 = black (or paint for mask), bit 0 = white (or transparent).
+    Mono1Bit(Vec<u8>),
+    // 8-bit grayscale (1 byte per pixel)
+    Gray8(Vec<u8>),
+    // 24-bit RGB (3 bytes per pixel)
+    Rgb8(Vec<u8>),
+}
+
+pub struct DecodedImage {
+    pub width: u64,
+    pub height: u64,
+    pub data: ImgData,
+}
+
+pub fn img_sample_rgb(img: DecodedImage, x: u64, y: u64) -> (f64, f64, f64, f64) {
+    // Returns (r, g, b, alpha_or_mask)
+    if x >= img.width || y >= img.height { return (1.0, 1.0, 1.0, 0.0) }
+    match img.data {
+        ImgData.Mono1Bit(bits) => {
+            let stride = (img.width + 7) / 8
+            let byte_idx = y * stride + (x >> 3)
+            if byte_idx >= bits.len() { return (1.0, 1.0, 1.0, 1.0) }
+            let bit = (bits[byte_idx] >> (7 - (x & 7)).to_u8()) & 1
+            if bit != 0 { (0.0, 0.0, 0.0, 1.0) } else { (1.0, 1.0, 1.0, 0.0) }
+        },
+        ImgData.Gray8(px) => {
+            let idx = y * img.width + x
+            if idx >= px.len() { return (1.0, 1.0, 1.0, 1.0) }
+            let v = px[idx].to_f64() / 255.0
+            (v, v, v, 1.0)
+        },
+        ImgData.Rgb8(px) => {
+            let idx = (y * img.width + x) * 3
+            if idx + 2 >= px.len() { return (1.0, 1.0, 1.0, 1.0) }
+            (px[idx].to_f64() / 255.0, px[idx + 1].to_f64() / 255.0, px[idx + 2].to_f64() / 255.0, 1.0)
+        },
+    }
+}
+
+// ============================================================
+// Bit reader (MSB-first for CCITT & JPEG)
+// ============================================================
+
+struct BitReader {
+    data: [u8],
+    pos: u64,
+    bit_pos: u64,
+}
+
+fn br_peek(br: BitReader, n: u64) -> i64 {
+    if n == 0 { return 0 }
+    let val: i64 = 0
+    let p = br.pos
+    let bp = br.bit_pos
+    let i: u64 = 0
+    while i < n {
+        if p >= br.data.len() {
+            val = val << 1
+        } else {
+            let bit = (br.data[p] >> (7 - bp).to_u8()) & 1
+            val = (val << 1) | bit.to_i64()
+            bp = bp + 1
+            if bp == 8 {
+                bp = 0
+                p = p + 1
+            }
+        }
+        i = i + 1
+    }
+    val
+}
+
+fn br_advance(mut br: BitReader, n: u64) {
+    let total = br.bit_pos + n
+    br.pos = br.pos + (total >> 3)
+    br.bit_pos = total & 7
+}
+
+fn br_read_bits(mut br: BitReader, n: u64) -> i64 {
+    let v = br_peek(br, n)
+    br_advance(mut br, n)
+    v
+}
+
+// ============================================================
+// CCITT Group 4 (T.6 / MMR) 1-bit Fax Decoder
+// ============================================================
+
+// Returns (run_length, bit_len) or (-1, 0) if no match
+fn match_white_term(br: BitReader) -> (i64, u64) {
+    let p4 = br_peek(br, 4)
+    if p4 == 7 { return (2, 4) }       // 0111
+    if p4 == 8 { return (3, 4) }       // 1000
+    if p4 == 11 { return (4, 4) }      // 1011
+    if p4 == 12 { return (5, 4) }      // 1100
+    if p4 == 14 { return (6, 4) }      // 1110
+    if p4 == 15 { return (7, 4) }      // 1111
+    let p5 = br_peek(br, 5)
+    if p5 == 19 { return (8, 5) }      // 10011
+    if p5 == 20 { return (9, 5) }      // 10100
+    if p5 == 7 { return (10, 5) }      // 00111
+    if p5 == 8 { return (11, 5) }      // 01000
+    let p6 = br_peek(br, 6)
+    if p6 == 7 { return (1, 6) }       // 000111
+    if p6 == 8 { return (12, 6) }      // 001000
+    if p6 == 3 { return (13, 6) }      // 000011
+    if p6 == 52 { return (14, 6) }     // 110100
+    if p6 == 53 { return (15, 6) }     // 110101
+    if p6 == 42 { return (16, 6) }     // 101010
+    if p6 == 43 { return (17, 6) }     // 101011
+    let p7 = br_peek(br, 7)
+    if p7 == 39 { return (18, 7) }     // 0100111
+    if p7 == 12 { return (19, 7) }     // 0001100
+    if p7 == 8 { return (20, 7) }      // 0001000
+    if p7 == 23 { return (21, 7) }     // 0010111
+    if p7 == 3 { return (22, 7) }      // 0000011
+    if p7 == 4 { return (23, 7) }      // 0000100
+    if p7 == 40 { return (24, 7) }     // 0101000
+    if p7 == 43 { return (25, 7) }     // 0101011
+    if p7 == 19 { return (26, 7) }     // 0010011
+    if p7 == 36 { return (27, 7) }     // 0100100
+    if p7 == 24 { return (28, 7) }     // 0011000
+    let p8 = br_peek(br, 8)
+    if p8 == 53 { return (0, 8) }      // 00110101
+    if p8 == 2 { return (29, 8) }      // 00000010
+    if p8 == 3 { return (30, 8) }      // 00000011
+    if p8 == 26 { return (31, 8) }     // 00011010
+    if p8 == 27 { return (32, 8) }     // 00011011
+    if p8 == 18 { return (33, 8) }     // 00010010
+    if p8 == 19 { return (34, 8) }     // 00010011
+    if p8 == 20 { return (35, 8) }     // 00010100
+    if p8 == 21 { return (36, 8) }     // 00010101
+    if p8 == 22 { return (37, 8) }     // 00010110
+    if p8 == 23 { return (38, 8) }     // 00010111
+    if p8 == 40 { return (39, 8) }     // 00101000
+    if p8 == 41 { return (40, 8) }     // 00101001
+    if p8 == 42 { return (41, 8) }     // 00101010
+    if p8 == 43 { return (42, 8) }     // 00101011
+    if p8 == 44 { return (43, 8) }     // 00101100
+    if p8 == 45 { return (44, 8) }     // 00101101
+    if p8 == 4 { return (45, 8) }      // 00000100
+    if p8 == 5 { return (46, 8) }      // 00000101
+    if p8 == 10 { return (47, 8) }     // 00001010
+    if p8 == 11 { return (48, 8) }     // 00001011
+    if p8 == 82 { return (49, 8) }     // 01010010
+    if p8 == 83 { return (50, 8) }     // 01010011
+    if p8 == 84 { return (51, 8) }     // 01010100
+    if p8 == 85 { return (52, 8) }     // 01010101
+    if p8 == 36 { return (53, 8) }     // 00100100
+    if p8 == 37 { return (54, 8) }     // 00100101
+    if p8 == 88 { return (55, 8) }     // 01011000
+    if p8 == 89 { return (56, 8) }     // 01011001
+    if p8 == 90 { return (57, 8) }     // 01011010
+    if p8 == 91 { return (58, 8) }     // 01011011
+    if p8 == 74 { return (59, 8) }     // 01001010
+    if p8 == 75 { return (60, 8) }     // 01001011
+    if p8 == 50 { return (61, 8) }     // 00110010
+    if p8 == 51 { return (62, 8) }     // 00110011
+    if p8 == 52 { return (63, 8) }     // 00110100
+    (-1, 0)
+}
+
+fn match_white_makeup(br: BitReader) -> (i64, u64) {
+    let p5 = br_peek(br, 5)
+    if p5 == 27 { return (64, 5) }     // 11011
+    if p5 == 18 { return (128, 5) }    // 10010
+    let p6 = br_peek(br, 6)
+    if p6 == 23 { return (192, 6) }    // 010111
+    let p7 = br_peek(br, 7)
+    if p7 == 55 { return (256, 7) }    // 0110111
+    let p8 = br_peek(br, 8)
+    if p8 == 54 { return (320, 8) }    // 00110110
+    if p8 == 55 { return (384, 8) }    // 00110111
+    if p8 == 100 { return (448, 8) }   // 01100100
+    if p8 == 101 { return (512, 8) }   // 01100101
+    if p8 == 104 { return (576, 8) }   // 01101000
+    if p8 == 103 { return (640, 8) }   // 01100111
+    let p9 = br_peek(br, 9)
+    if p9 == 204 { return (704, 9) }   // 011001100
+    if p9 == 205 { return (768, 9) }   // 011001101
+    if p9 == 210 { return (832, 9) }   // 011010010
+    if p9 == 211 { return (896, 9) }   // 011010011
+    if p9 == 212 { return (960, 9) }   // 011010100
+    if p9 == 213 { return (1024, 9) }  // 011010101
+    if p9 == 214 { return (1088, 9) }  // 011010110
+    if p9 == 215 { return (1152, 9) }  // 011010111
+    if p9 == 216 { return (1216, 9) }  // 011011000
+    if p9 == 217 { return (1280, 9) }  // 011011001
+    if p9 == 218 { return (1344, 9) }  // 011011010
+    if p9 == 219 { return (1408, 9) }  // 011011011
+    if p9 == 152 { return (1472, 9) }  // 010011000
+    if p9 == 153 { return (1536, 9) }  // 010011001
+    if p9 == 154 { return (1600, 9) }  // 010011010
+    let p6b = br_peek(br, 6)
+    if p6b == 24 { return (1664, 6) }  // 011000
+    if p9 == 155 { return (1728, 9) }  // 010011011
+    // Common extended makeup (1792..2560)
+    let p11 = br_peek(br, 11)
+    if p11 == 8 { return (1792, 11) }
+    if p11 == 12 { return (1856, 11) }
+    if p11 == 13 { return (1920, 11) }
+    let p12 = br_peek(br, 12)
+    if p12 == 18 { return (1984, 12) }
+    if p12 == 19 { return (2048, 12) }
+    if p12 == 20 { return (2112, 12) }
+    if p12 == 21 { return (2176, 12) }
+    if p12 == 22 { return (2240, 12) }
+    if p12 == 23 { return (2304, 12) }
+    if p12 == 28 { return (2368, 12) }
+    if p12 == 29 { return (2432, 12) }
+    if p12 == 30 { return (2496, 12) }
+    if p12 == 31 { return (2560, 12) }
+    (-1, 0)
+}
+
+fn match_black_term(br: BitReader) -> (i64, u64) {
+    let p2 = br_peek(br, 2)
+    if p2 == 3 { return (2, 2) }       // 11
+    if p2 == 2 { return (3, 2) }       // 10
+    let p3 = br_peek(br, 3)
+    if p3 == 2 { return (1, 3) }       // 010
+    if p3 == 3 { return (4, 3) }       // 011
+    let p4 = br_peek(br, 4)
+    if p4 == 3 { return (5, 4) }       // 0011
+    if p4 == 2 { return (6, 4) }       // 0010
+    let p5 = br_peek(br, 5)
+    if p5 == 3 { return (7, 5) }       // 00011
+    let p6 = br_peek(br, 6)
+    if p6 == 5 { return (8, 6) }       // 000101
+    if p6 == 4 { return (9, 6) }       // 000100
+    let p7 = br_peek(br, 7)
+    if p7 == 4 { return (10, 7) }      // 0000100
+    if p7 == 5 { return (11, 7) }      // 0000101
+    if p7 == 7 { return (12, 7) }      // 0000111
+    let p8 = br_peek(br, 8)
+    if p8 == 4 { return (13, 8) }      // 00000100
+    if p8 == 7 { return (14, 8) }      // 00000111
+    let p9 = br_peek(br, 9)
+    if p9 == 24 { return (15, 9) }     // 000011000
+    let p10 = br_peek(br, 10)
+    if p10 == 55 { return (0, 10) }    // 0000110111
+    if p10 == 23 { return (16, 10) }   // 0000010111
+    if p10 == 24 { return (17, 10) }   // 0000011000
+    if p10 == 8 { return (18, 10) }    // 0000001000
+    let p11 = br_peek(br, 11)
+    if p11 == 103 { return (19, 11) }  // 00001100111
+    if p11 == 104 { return (20, 11) }  // 00001101000
+    if p11 == 108 { return (21, 11) }  // 00001101100
+    if p11 == 55 { return (22, 11) }   // 00000110111
+    if p11 == 40 { return (23, 11) }   // 00000101000
+    if p11 == 23 { return (24, 11) }   // 00000010111
+    if p11 == 24 { return (25, 11) }   // 00000011000
+    let p12 = br_peek(br, 12)
+    if p12 == 202 { return (26, 12) }  // 000011001010
+    if p12 == 203 { return (27, 12) }  // 000011001011
+    if p12 == 204 { return (28, 12) }  // 000011001100
+    if p12 == 205 { return (29, 12) }  // 000011001101
+    if p12 == 104 { return (30, 12) }  // 000001101000
+    if p12 == 105 { return (31, 12) }  // 000001101001
+    if p12 == 106 { return (32, 12) }  // 000001101010
+    if p12 == 107 { return (33, 12) }  // 000001101011
+    if p12 == 210 { return (34, 12) }  // 000011010010
+    if p12 == 211 { return (35, 12) }  // 000011010011
+    if p12 == 212 { return (36, 12) }  // 000011010100
+    if p12 == 213 { return (37, 12) }  // 000011010101
+    if p12 == 214 { return (38, 12) }  // 000011010110
+    if p12 == 215 { return (39, 12) }  // 000011010111
+    if p12 == 108 { return (40, 12) }  // 000001101100
+    if p12 == 109 { return (41, 12) }  // 000001101101
+    if p12 == 218 { return (42, 12) }  // 000011011010
+    if p12 == 219 { return (43, 12) }  // 000011011011
+    if p12 == 84 { return (44, 12) }   // 000001010100
+    if p12 == 85 { return (45, 12) }   // 000001010101
+    if p12 == 86 { return (46, 12) }   // 000001010110
+    if p12 == 87 { return (47, 12) }   // 000001010111
+    if p12 == 100 { return (48, 12) }  // 000001100100
+    if p12 == 101 { return (49, 12) }  // 000001100101
+    if p12 == 82 { return (50, 12) }   // 000001010010
+    if p12 == 83 { return (51, 12) }   // 000001010011
+    if p12 == 36 { return (52, 12) }   // 000000100100
+    if p12 == 55 { return (53, 12) }   // 000000110111
+    if p12 == 56 { return (54, 12) }   // 000000111000
+    if p12 == 39 { return (55, 12) }   // 000000100111
+    if p12 == 40 { return (56, 12) }   // 000000101000
+    if p12 == 88 { return (57, 12) }   // 000001011000
+    if p12 == 89 { return (58, 12) }   // 000001011001
+    if p12 == 43 { return (59, 12) }   // 000000101011
+    if p12 == 44 { return (60, 12) }   // 000000101100
+    if p12 == 90 { return (61, 12) }   // 000001011010
+    if p12 == 102 { return (62, 12) }  // 000001100110
+    if p12 == 103 { return (63, 12) }  // 000001100111
+    (-1, 0)
+}
+
+fn match_black_makeup(br: BitReader) -> (i64, u64) {
+    let p10 = br_peek(br, 10)
+    if p10 == 15 { return (64, 10) }
+    let p12 = br_peek(br, 12)
+    if p12 == 200 { return (128, 12) }
+    if p12 == 201 { return (192, 12) }
+    if p12 == 91 { return (256, 12) }
+    if p12 == 51 { return (320, 12) }
+    if p12 == 52 { return (384, 12) }
+    if p12 == 53 { return (448, 12) }
+    let p13 = br_peek(br, 13)
+    if p13 == 108 { return (512, 13) }
+    if p13 == 109 { return (576, 13) }
+    if p13 == 74 { return (640, 13) }
+    if p13 == 75 { return (704, 13) }
+    if p13 == 76 { return (768, 13) }
+    if p13 == 77 { return (832, 13) }
+    if p13 == 114 { return (896, 13) }
+    if p13 == 115 { return (960, 13) }
+    if p13 == 116 { return (1024, 13) }
+    if p13 == 117 { return (1088, 13) }
+    if p13 == 118 { return (1152, 13) }
+    if p13 == 119 { return (1216, 13) }
+    if p13 == 82 { return (1280, 13) }
+    if p13 == 83 { return (1344, 13) }
+    if p13 == 84 { return (1408, 13) }
+    if p13 == 85 { return (1472, 13) }
+    if p13 == 90 { return (1536, 13) }
+    if p13 == 91 { return (1600, 13) }
+    if p13 == 100 { return (1664, 13) }
+    if p13 == 101 { return (1728, 13) }
+    let p11 = br_peek(br, 11)
+    if p11 == 8 { return (1792, 11) }
+    if p11 == 12 { return (1856, 11) }
+    if p11 == 13 { return (1920, 11) }
+    let p12b = br_peek(br, 12)
+    if p12b == 18 { return (1984, 12) }
+    if p12b == 19 { return (2048, 12) }
+    if p12b == 20 { return (2112, 12) }
+    if p12b == 21 { return (2176, 12) }
+    if p12b == 22 { return (2240, 12) }
+    if p12b == 23 { return (2304, 12) }
+    if p12b == 28 { return (2368, 12) }
+    if p12b == 29 { return (2432, 12) }
+    if p12b == 30 { return (2496, 12) }
+    if p12b == 31 { return (2560, 12) }
+    (-1, 0)
+}
+
+fn ccitt_read_run(mut br: BitReader, is_white: bool) -> i64 {
+    let total: i64 = 0
+    let guard: u64 = 0
+    while guard < 16 {
+        guard = guard + 1
+        let (mr, mb) = if is_white { match_white_makeup(br) } else { match_black_makeup(br) }
+        if mr >= 0 {
+            br_advance(mut br, mb)
+            total = total + mr
+            if mr < 1792 {
+                // Standard makeup is followed by terminating code
+                let (tr, tb) = if is_white { match_white_term(br) } else { match_black_term(br) }
+                if tr >= 0 {
+                    br_advance(mut br, tb)
+                    return total + tr
+                }
+                return total
+            }
+        } else {
+            let (tr, tb) = if is_white { match_white_term(br) } else { match_black_term(br) }
+            if tr >= 0 {
+                br_advance(mut br, tb)
+                return total + tr
+            }
+            return -1
+        }
+    }
+    total
+}
+
+fn find_changing(row: [u8], width: u64, start: u64, target: u8) -> u64 {
+    let x = start
+    while x < width {
+        if row[x] == target { return x }
+        x = x + 1
+    }
+    width
+}
+
+pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -> DecodedImage {
+    let stride = (width + 7) / 8
+    let packed = Vec.with_capacity<u8>(stride * height)
+    let i: u64 = 0
+    while i < stride * height { packed.push(0); i = i + 1 }
+
+    let ref_line: Vec<u8> = Vec.with_capacity<u8>(width)
+    let cur_line: Vec<u8> = Vec.with_capacity<u8>(width)
+    let wi: u64 = 0
+    while wi < width { ref_line.push(0); cur_line.push(0); wi = wi + 1 }
+
+    let br = BitReader { data: input, pos: 0, bit_pos: 0 }
+    let y: u64 = 0
+    while y < height {
+        if br.pos >= input.len() { break }
+        // Check EOFB (24-bit 0x001001)
+        if br_peek(br, 12) == 1 && br.pos + 1 < input.len() {
+            let save_pos = br.pos
+            let save_bp = br.bit_pos
+            br_advance(mut br, 12)
+            let next12 = br_peek(br, 12)
+            br.pos = save_pos
+            br.bit_pos = save_bp
+            if next12 == 1 { break }
+        }
+        let a0: i64 = -1
+        let color: u8 = 0 // 0 = white, 1 = black
+        while a0 < width.to_i64() {
+            if br.pos >= input.len() { break }
+            // Decode 2D mode
+            let b1_start: u64 = if a0 < 0 { 0 } else { (a0 + 1).to_u64() }
+            let opp: u8 = 1 - color
+            let b1 = find_changing(ref_line, width, b1_start, opp)
+            if a0 >= 0 && b1 < width && ref_line[a0.to_u64()] == opp {
+                let first_same = find_changing(ref_line, width, b1_start, color)
+                b1 = find_changing(ref_line, width, first_same, opp)
+            }
+            let b2 = if b1 < width { find_changing(ref_line, width, b1 + 1, color) } else { width }
+
+            if br_peek(br, 1) == 1 {
+                // V(0)
+                br_advance(mut br, 1)
+                let a1 = b1
+                let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                let x = fill_s
+                while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                a0 = a1.to_i64()
+                color = opp
+            } else if br_peek(br, 3) == 3 {
+                // VR(1)
+                br_advance(mut br, 3)
+                let a1 = if b1 + 1 < width { b1 + 1 } else { width }
+                let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                let x = fill_s
+                while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                a0 = a1.to_i64()
+                color = opp
+            } else if br_peek(br, 3) == 2 {
+                // VL(1)
+                br_advance(mut br, 3)
+                let a1: u64 = if b1 > 0 { b1 - 1 } else { 0 }
+                let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                let x = fill_s
+                while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                a0 = a1.to_i64()
+                color = opp
+            } else if br_peek(br, 3) == 1 {
+                // Horizontal mode: 001 + run(a0a1) + run(a1a2)
+                br_advance(mut br, 3)
+                let r1 = ccitt_read_run(mut br, color == 0)
+                let r2 = ccitt_read_run(mut br, opp == 0)
+                if r1 < 0 { break }
+                let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                let a1 = fill_s + r1.to_u64()
+                let x = fill_s
+                while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                let r2u: u64 = if r2 > 0 { r2.to_u64() } else { 0 }
+                let a2 = a1 + r2u
+                let x2 = a1
+                while x2 < a2 && x2 < width { cur_line[x2] = opp; x2 = x2 + 1 }
+                a0 = a2.to_i64()
+            } else if br_peek(br, 4) == 1 {
+                // Pass mode: 0001
+                br_advance(mut br, 4)
+                let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                let x = fill_s
+                while x < b2 && x < width { cur_line[x] = color; x = x + 1 }
+                a0 = b2.to_i64()
+            } else if br_peek(br, 6) == 3 {
+                // VR(2)
+                br_advance(mut br, 6)
+                let a1 = if b1 + 2 < width { b1 + 2 } else { width }
+                let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                let x = fill_s
+                while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                a0 = a1.to_i64()
+                color = opp
+            } else if br_peek(br, 6) == 2 {
+                // VL(2)
+                br_advance(mut br, 6)
+                let a1: u64 = if b1 >= 2 { b1 - 2 } else { 0 }
+                let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                let x = fill_s
+                while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                a0 = a1.to_i64()
+                color = opp
+            } else if br_peek(br, 7) == 3 {
+                // VR(3)
+                br_advance(mut br, 7)
+                let a1 = if b1 + 3 < width { b1 + 3 } else { width }
+                let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                let x = fill_s
+                while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                a0 = a1.to_i64()
+                color = opp
+            } else if br_peek(br, 7) == 2 {
+                // VL(3)
+                br_advance(mut br, 7)
+                let a1: u64 = if b1 >= 3 { b1 - 3 } else { 0 }
+                let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                let x = fill_s
+                while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                a0 = a1.to_i64()
+                color = opp
+            } else {
+                break
+            }
+        }
+        // Pack 1-bit row into output (MSB first, 1 = black)
+        let row_off = y * stride
+        let px: u64 = 0
+        while px < width {
+            let v = if black_is_1 { cur_line[px] } else { cur_line[px] }
+            if v != 0 {
+                let bi = row_off + (px >> 3)
+                packed[bi] = packed[bi] | (1u8 << (7 - (px & 7)).to_u8())
+            }
+            ref_line[px] = cur_line[px]
+            cur_line[px] = 0
+            px = px + 1
+        }
+        y = y + 1
+    }
+    DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(packed) }
+}
+
+// ============================================================
+// CCITT Group 3 (T.4 1D MH) 1-bit Fax Decoder
+// ============================================================
+
+pub fn decode_ccitt_g3_1d(input: [u8], width: u64, height: u64) -> DecodedImage {
+    let stride = (width + 7) / 8
+    let packed = Vec.with_capacity<u8>(stride * height)
+    let i: u64 = 0
+    while i < stride * height { packed.push(0); i = i + 1 }
+    let br = BitReader { data: input, pos: 0, bit_pos: 0 }
+    let y: u64 = 0
+    while y < height {
+        if br.pos >= input.len() { break }
+        // Skip optional EOL (000000000001)
+        let eol_guard: u64 = 0
+        while eol_guard < 16 && br.pos < input.len() {
+            eol_guard = eol_guard + 1
+            if br_peek(br, 12) == 1 {
+                br_advance(mut br, 12)
+                break
+            }
+            if br_peek(br, 1) == 0 && eol_guard < 12 {
+                br_advance(mut br, 1)
+            } else {
+                break
+            }
+        }
+        let x: u64 = 0
+        let is_white = true
+        let row_off = y * stride
+        while x < width && br.pos < input.len() {
+            let run = ccitt_read_run(mut br, is_white)
+            if run < 0 { break }
+            let rlen = run.to_u64()
+            if !is_white {
+                let k: u64 = 0
+                while k < rlen && x + k < width {
+                    let px = x + k
+                    let bi = row_off + (px >> 3)
+                    packed[bi] = packed[bi] | (1u8 << (7 - (px & 7)).to_u8())
+                    k = k + 1
+                }
+            }
+            x = x + rlen
+            is_white = !is_white
+        }
+        y = y + 1
+    }
+    DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(packed) }
+}
+
+// ============================================================
+// Baseline JPEG (DCTDecode / SOF0) Decoder
+// ============================================================
+
+struct JpegHuff {
+    codes: Vec<i64>,
+    vals: Vec<u8>,
+    lens: Vec<u8>,
+}
+
+fn empty_huff() -> JpegHuff {
+    JpegHuff { codes: [], vals: [], lens: [] }
+}
+
+struct JpegComp {
+    id: u8,
+    h_samp: u64,
+    v_samp: u64,
+    q_id: u64,
+    dc_id: u64,
+    ac_id: u64,
+    dc_pred: i64,
+}
+
+fn jpeg_u16(d: [u8], o: u64) -> u64 {
+    if o + 2 > d.len() { return 0 }
+    (d[o].to_u64() << 8) | d[o + 1].to_u64()
+}
+
+fn zigzag_idx(i: u64) -> u64 {
+    let zz: [u64; 64] = [
+        0, 1, 8, 16, 9, 2, 3, 10,
+        17, 24, 32, 25, 18, 11, 4, 5,
+        12, 19, 26, 33, 40, 48, 41, 34,
+        27, 20, 13, 6, 7, 14, 21, 28,
+        35, 42, 49, 56, 57, 50, 43, 36,
+        29, 22, 15, 23, 30, 37, 44, 51,
+        58, 59, 52, 45, 38, 31, 39, 46,
+        53, 60, 61, 54, 47, 55, 62, 63,
+    ]
+    zz[i]
+}
+
+fn huff_decode(mut br: BitReader, h: JpegHuff) -> i64 {
+    let code: i64 = 0
+    let len: u8 = 1
+    while len <= 16 {
+        let bit = br_read_bits(mut br, 1)
+        code = (code << 1) | bit
+        let i: u64 = 0
+        while i < h.codes.len() {
+            if h.lens[i] == len && h.codes[i] == code {
+                return h.vals[i].to_i64()
+            }
+            i = i + 1
+        }
+        len = len + 1
+    }
+    -1
+}
+
+fn receive_extend(mut br: BitReader, nbits: i64) -> i64 {
+    if nbits <= 0 { return 0 }
+    let v = br_read_bits(mut br, nbits.to_u64())
+    let half = 1i64 << (nbits - 1)
+    if v < half {
+        v - ((1i64 << nbits) - 1)
+    } else {
+        v
+    }
+}
+
+fn approx_cos(x: f64) -> f64 {
+    // Reduce x into [-pi, pi]
+    let pi = 3.141592653589793
+    let t = x
+    while t > pi { t = t - 2.0 * pi }
+    while t < -pi { t = t + 2.0 * pi }
+    let t2 = t * t
+    1.0 - t2 / 2.0 + t2 * t2 / 24.0 - t2 * t2 * t2 / 720.0 + t2 * t2 * t2 * t2 / 40320.0
+}
+
+fn idct_8x8(block: [f64], mut out: Vec<i64>) {
+    let pi = 3.141592653589793
+    let inv_sqrt2 = 0.7071067811865476
+    let tmp: Vec<f64> = Vec.with_capacity<f64>(64)
+    let k: u64 = 0
+    while k < 64 { tmp.push(0.0); k = k + 1 }
+    // 1D IDCT on rows
+    let r: u64 = 0
+    while r < 8 {
+        let x: u64 = 0
+        while x < 8 {
+            let sum: f64 = 0.0
+            let u: u64 = 0
+            while u < 8 {
+                let cu = if u == 0 { inv_sqrt2 } else { 1.0 }
+                sum = sum + cu * block[r * 8 + u] * approx_cos(((2.0 * x.to_f64() + 1.0) * u.to_f64() * pi) / 16.0)
+                u = u + 1
+            }
+            tmp[r * 8 + x] = sum * 0.5
+            x = x + 1
+        }
+        r = r + 1
+    }
+    // 1D IDCT on cols
+    let x: u64 = 0
+    while x < 8 {
+        let y: u64 = 0
+        while y < 8 {
+            let sum: f64 = 0.0
+            let v: u64 = 0
+            while v < 8 {
+                let cv = if v == 0 { inv_sqrt2 } else { 1.0 }
+                sum = sum + cv * tmp[v * 8 + x] * approx_cos(((2.0 * y.to_f64() + 1.0) * v.to_f64() * pi) / 16.0)
+                v = v + 1
+            }
+            let val = (sum * 0.5 + 128.5).to_i64()
+            if val < 0 { val = 0 } else if val > 255 { val = 255 }
+            out[y * 8 + x] = val
+            y = y + 1
+        }
+        x = x + 1
+    }
+}
+
+pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
+    if input.len() < 4 || input[0] != 255 || input[1] != 216 {
+        return Option.None
+    }
+    let width: u64 = 0
+    let height: u64 = 0
+    let qtabs: Vec<Vec<f64>> = []
+    let qi: u64 = 0
+    while qi < 4 {
+        let t: Vec<f64> = []
+        let k: u64 = 0
+        while k < 64 { t.push(1.0); k = k + 1 }
+        qtabs.push(t)
+        qi = qi + 1
+    }
+    let dc_huff: Vec<JpegHuff> = [empty_huff(), empty_huff(), empty_huff(), empty_huff()]
+    let ac_huff: Vec<JpegHuff> = [empty_huff(), empty_huff(), empty_huff(), empty_huff()]
+    let comps: Vec<JpegComp> = []
+    let scan_start: u64 = 0
+
+    let p: u64 = 2
+    while p + 1 < input.len() {
+        if input[p] != 255 { break }
+        while p < input.len() && input[p] == 255 { p = p + 1 }
+        if p >= input.len() { break }
+        let marker = input[p]
+        p = p + 1
+        if marker == 217 { break } // EOI
+        if marker == 216 || marker == 1 { continue }
+        let mlen = jpeg_u16(input, p)
+        if mlen < 2 || p + mlen > input.len() { break }
+        let body = p + 2
+        if marker == 192 {
+            // SOF0 (Baseline DCT)
+            height = jpeg_u16(input, body + 1)
+            width = jpeg_u16(input, body + 3)
+            let nf = input[body + 5].to_u64()
+            let ci: u64 = 0
+            while ci < nf {
+                let co = body + 6 + ci * 3
+                let cid = input[co]
+                let hv = input[co + 1]
+                let qid = input[co + 2].to_u64()
+                comps.push(JpegComp {
+                    id: cid,
+                    h_samp: (hv >> 4).to_u64(),
+                    v_samp: (hv & 15).to_u64(),
+                    q_id: qid,
+                    dc_id: 0,
+                    ac_id: 0,
+                    dc_pred: 0,
+                })
+                ci = ci + 1
+            }
+        } else if marker == 219 {
+            // DQT
+            let qp = body
+            while qp < p + mlen {
+                let info = input[qp]
+                qp = qp + 1
+                let prec = info >> 4
+                let qid = (info & 15).to_u64()
+                let k: u64 = 0
+                while k < 64 && qid < 4 {
+                    if prec == 0 {
+                        qtabs[qid][zigzag_idx(k)] = input[qp].to_f64()
+                        qp = qp + 1
+                    } else {
+                        qtabs[qid][zigzag_idx(k)] = jpeg_u16(input, qp).to_f64()
+                        qp = qp + 2
+                    }
+                    k = k + 1
+                }
+            }
+        } else if marker == 196 {
+            // DHT
+            let hp = body
+            while hp < p + mlen {
+                let info = input[hp]
+                hp = hp + 1
+                let cls = info >> 4 // 0=DC, 1=AC
+                let hid = (info & 15).to_u64()
+                let counts: Vec<u64> = []
+                let k: u64 = 0
+                while k < 16 {
+                    counts.push(input[hp].to_u64())
+                    hp = hp + 1
+                    k = k + 1
+                }
+                let h = empty_huff()
+                let code: i64 = 0
+                let l: u64 = 0
+                while l < 16 {
+                    let c: u64 = 0
+                    while c < counts[l] && hp < p + mlen {
+                        h.codes.push(code)
+                        h.vals.push(input[hp])
+                        h.lens.push((l + 1).to_u8())
+                        code = code + 1
+                        hp = hp + 1
+                        c = c + 1
+                    }
+                    code = code << 1
+                    l = l + 1
+                }
+                if hid < 4 {
+                    if cls == 0 { dc_huff[hid] = h } else { ac_huff[hid] = h }
+                }
+            }
+        } else if marker == 218 {
+            // SOS
+            let ns = input[body].to_u64()
+            let si: u64 = 0
+            while si < ns {
+                let cid = input[body + 1 + si * 2]
+                let tbl = input[body + 2 + si * 2]
+                let ci: u64 = 0
+                while ci < comps.len() {
+                    if comps[ci].id == cid {
+                        comps[ci].dc_id = (tbl >> 4).to_u64()
+                        comps[ci].ac_id = (tbl & 15).to_u64()
+                    }
+                    ci = ci + 1
+                }
+                si = si + 1
+            }
+            scan_start = p + mlen
+            break
+        }
+        p = p + mlen
+    }
+    if width == 0 || height == 0 || comps.len() == 0 || scan_start == 0 {
+        return Option.None
+    }
+    // Unstuff 0xFF 0x00 in entropy-coded data
+    let esc = std.bytes.Bytes.new()
+    let ep = scan_start
+    while ep < input.len() {
+        let b = input[ep]
+        if b == 255 {
+            if ep + 1 < input.len() {
+                let nb = input[ep + 1]
+                if nb == 0 {
+                    esc.push_byte(255)
+                    ep = ep + 2
+                } else if nb == 217 {
+                    break
+                } else {
+                    ep = ep + 2
+                }
+            } else {
+                break
+            }
+        } else {
+            esc.push_byte(b)
+            ep = ep + 1
+        }
+    }
+    let scan_bytes = std.bytes.Bytes.into_vec(move esc)
+    let br = BitReader { data: scan_bytes, pos: 0, bit_pos: 0 }
+
+    let max_h: u64 = 1
+    let max_v: u64 = 1
+    let sci: u64 = 0
+    while sci < comps.len() {
+        if comps[sci].h_samp > max_h { max_h = comps[sci].h_samp }
+        if comps[sci].v_samp > max_v { max_v = comps[sci].v_samp }
+        sci = sci + 1
+    }
+    let mcu_px_w = max_h * 8
+    let mcu_px_h = max_v * 8
+    let mcu_w = (width + mcu_px_w - 1) / mcu_px_w
+    let mcu_h = (height + mcu_px_h - 1) / mcu_px_h
+    let rgb = Vec.with_capacity<u8>(width * height * 3)
+    let ri: u64 = 0
+    while ri < width * height * 3 { rgb.push(255); ri = ri + 1 }
+
+    let block: Vec<f64> = Vec.with_capacity<f64>(64)
+    let px_blk: Vec<i64> = Vec.with_capacity<i64>(64)
+    let bi: u64 = 0
+    while bi < 64 {
+        block.push(0.0)
+        px_blk.push(0)
+        bi = bi + 1
+    }
+    // Per-component MCU pixel buffers (sized max_h*8 by max_v*8)
+    let comp_bufs: Vec<Vec<i64>> = []
+    let cbi: u64 = 0
+    while cbi < 3 {
+        let b: Vec<i64> = Vec.with_capacity<i64>(mcu_px_w * mcu_px_h)
+        let k: u64 = 0
+        while k < mcu_px_w * mcu_px_h { b.push(128); k = k + 1 }
+        comp_bufs.push(b)
+        cbi = cbi + 1
+    }
+
+    let my: u64 = 0
+    while my < mcu_h {
+        let mx: u64 = 0
+        while mx < mcu_w {
+            let ci: u64 = 0
+            while ci < comps.len() && ci < 3 {
+                let hs = comps[ci].h_samp
+                let vs = comps[ci].v_samp
+                let cw = hs * 8
+                let ch = vs * 8
+                let vy: u64 = 0
+                while vy < vs {
+                    let vx: u64 = 0
+                    while vx < hs {
+                        let k: u64 = 0
+                        while k < 64 { block[k] = 0.0; k = k + 1 }
+                        let dc_sym = huff_decode(mut br, dc_huff[comps[ci].dc_id])
+                        if dc_sym < 0 { break }
+                        let diff = receive_extend(mut br, dc_sym)
+                        comps[ci].dc_pred = comps[ci].dc_pred + diff
+                        block[0] = comps[ci].dc_pred.to_f64() * qtabs[comps[ci].q_id][0]
+                        let z: u64 = 1
+                        while z < 64 {
+                            let ac_sym = huff_decode(mut br, ac_huff[comps[ci].ac_id])
+                            if ac_sym <= 0 { break }
+                            let run = (ac_sym >> 4).to_u64()
+                            let sz = ac_sym & 15
+                            z = z + run
+                            if z >= 64 { break }
+                            let val = receive_extend(mut br, sz)
+                            let zi = zigzag_idx(z)
+                            block[zi] = val.to_f64() * qtabs[comps[ci].q_id][zi]
+                            z = z + 1
+                        }
+                        idct_8x8(block, mut px_blk)
+                        let by: u64 = 0
+                        while by < 8 {
+                            let bx: u64 = 0
+                            while bx < 8 {
+                                comp_bufs[ci][(vy * 8 + by) * cw + (vx * 8 + bx)] = px_blk[by * 8 + bx]
+                                bx = bx + 1
+                            }
+                            by = by + 1
+                        }
+                        vx = vx + 1
+                    }
+                    vy = vy + 1
+                }
+                let _ = ch
+                ci = ci + 1
+            }
+            let by: u64 = 0
+            while by < mcu_px_h && my * mcu_px_h + by < height {
+                let bx: u64 = 0
+                while bx < mcu_px_w && mx * mcu_px_w + bx < width {
+                    let idx = ((my * mcu_px_h + by) * width + (mx * mcu_px_w + bx)) * 3
+                    if comps.len() == 1 {
+                        let g = comp_bufs[0][by * (comps[0].h_samp * 8) + bx].to_u8()
+                        rgb[idx] = g
+                        rgb[idx + 1] = g
+                        rgb[idx + 2] = g
+                    } else {
+                        let y_idx = (by * comps[0].v_samp / max_v) * (comps[0].h_samp * 8) + (bx * comps[0].h_samp / max_h)
+                        let cb_idx = (by * comps[1].v_samp / max_v) * (comps[1].h_samp * 8) + (bx * comps[1].h_samp / max_h)
+                        let cr_idx = (by * comps[2].v_samp / max_v) * (comps[2].h_samp * 8) + (bx * comps[2].h_samp / max_h)
+                        let yv = comp_bufs[0][y_idx].to_f64()
+                        let cb = comp_bufs[1][cb_idx].to_f64() - 128.0
+                        let cr = comp_bufs[2][cr_idx].to_f64() - 128.0
+                        let r = (yv + 1.402 * cr + 0.5).to_i64()
+                        let g = (yv - 0.344136 * cb - 0.714136 * cr + 0.5).to_i64()
+                        let b = (yv + 1.772 * cb + 0.5).to_i64()
+                        rgb[idx] = (if r < 0 { 0 } else if r > 255 { 255 } else { r }).to_u8()
+                        rgb[idx + 1] = (if g < 0 { 0 } else if g > 255 { 255 } else { g }).to_u8()
+                        rgb[idx + 2] = (if b < 0 { 0 } else if b > 255 { 255 } else { b }).to_u8()
+                    }
+                    bx = bx + 1
+                }
+                by = by + 1
+            }
+            mx = mx + 1
+        }
+        my = my + 1
+    }
+    Option.Some(DecodedImage { width: width, height: height, data: ImgData.Rgb8(rgb) })
+}
+
+// Unpack raw/FlateDecode image bytes into DecodedImage
+pub fn decode_raw_image(raw: [u8], width: u64, height: u64, bpc: u64, colorspace: str, is_mask: bool) -> DecodedImage {
+    if is_mask || bpc == 1 {
+        return DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(raw.to_vec()) }
+    }
+    if colorspace == "DeviceGray" || colorspace == "G" {
+        return DecodedImage { width: width, height: height, data: ImgData.Gray8(raw.to_vec()) }
+    }
+    if colorspace == "DeviceCMYK" || colorspace == "CMYK" {
+        let rgb = Vec.with_capacity<u8>(width * height * 3)
+        let i: u64 = 0
+        while i + 3 < raw.len() {
+            let c = raw[i].to_f64() / 255.0
+            let m = raw[i + 1].to_f64() / 255.0
+            let y = raw[i + 2].to_f64() / 255.0
+            let k = raw[i + 3].to_f64() / 255.0
+            rgb.push(((1.0 - c) * (1.0 - k) * 255.0 + 0.5).to_u8())
+            rgb.push(((1.0 - m) * (1.0 - k) * 255.0 + 0.5).to_u8())
+            rgb.push(((1.0 - y) * (1.0 - k) * 255.0 + 0.5).to_u8())
+            i = i + 4
+        }
+        return DecodedImage { width: width, height: height, data: ImgData.Rgb8(rgb) }
+    }
+    DecodedImage { width: width, height: height, data: ImgData.Rgb8(raw.to_vec()) }
+}

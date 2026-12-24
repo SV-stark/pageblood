@@ -1,0 +1,432 @@
+namespace pageblood
+
+@derive(Copy)
+pub struct TtfPoint {
+    pub x: f64,
+    pub y: f64,
+    pub on_curve: bool,
+}
+
+pub struct TtfContour {
+    pub pts: Vec<TtfPoint>,
+}
+
+pub struct TtfGlyph {
+    pub contours: Vec<TtfContour>,
+    pub advance: f64,
+}
+
+pub struct TtfFont {
+    pub data: Vec<u8>,
+    pub units_per_em: f64,
+    pub index_to_loc_fmt: i64,
+    pub num_glyphs: u64,
+    pub num_hmetrics: u64,
+    pub loca_off: u64,
+    pub glyf_off: u64,
+    pub glyf_len: u64,
+    pub hmtx_off: u64,
+    pub cmap_off: u64,
+}
+
+fn u16_be(d: [u8], o: u64) -> u64 {
+    if o + 2 > d.len() { return 0 }
+    (d[o].to_u64() << 8) | d[o + 1].to_u64()
+}
+
+fn i16_be(d: [u8], o: u64) -> i64 {
+    let v = u16_be(d, o)
+    if v >= 32768 { v.to_i64() - 65536 } else { v.to_i64() }
+}
+
+fn u32_be(d: [u8], o: u64) -> u64 {
+    if o + 4 > d.len() { return 0 }
+    (d[o].to_u64() << 24) | (d[o + 1].to_u64() << 16) | (d[o + 2].to_u64() << 8) | d[o + 3].to_u64()
+}
+
+fn tag_eq(d: [u8], o: u64, tag: str) -> bool {
+    if o + 4 > d.len() || tag.len() != 4 { return false }
+    d[o] == tag.byte(0) && d[o + 1] == tag.byte(1) && d[o + 2] == tag.byte(2) && d[o + 3] == tag.byte(3)
+}
+
+pub fn parse_ttf(move data: Vec<u8>) -> Option<TtfFont> {
+    if data.len() < 12 { return Option.None }
+    let num_tables = u16_be(data, 4)
+    let head_off: u64 = 0
+    let maxp_off: u64 = 0
+    let hhea_off: u64 = 0
+    let loca_off: u64 = 0
+    let glyf_off: u64 = 0
+    let glyf_len: u64 = 0
+    let hmtx_off: u64 = 0
+    let cmap_off: u64 = 0
+    let i: u64 = 0
+    while i < num_tables {
+        let rec = 12 + i * 16
+        if rec + 16 > data.len() { break }
+        let off = u32_be(data, rec + 8)
+        let len = u32_be(data, rec + 12)
+        if tag_eq(data, rec, "head") { head_off = off }
+        else if tag_eq(data, rec, "maxp") { maxp_off = off }
+        else if tag_eq(data, rec, "hhea") { hhea_off = off }
+        else if tag_eq(data, rec, "loca") { loca_off = off }
+        else if tag_eq(data, rec, "glyf") { glyf_off = off; glyf_len = len }
+        else if tag_eq(data, rec, "hmtx") { hmtx_off = off }
+        else if tag_eq(data, rec, "cmap") { cmap_off = off }
+        i = i + 1
+    }
+    if head_off == 0 || loca_off == 0 || glyf_off == 0 { return Option.None }
+    let upm = u16_be(data, head_off + 18)
+    if upm == 0 { return Option.None }
+    let loc_fmt = i16_be(data, head_off + 50)
+    let ng = if maxp_off > 0 { u16_be(data, maxp_off + 4) } else { 0 }
+    let nhm = if hhea_off > 0 { u16_be(data, hhea_off + 34) } else { 0 }
+    Option.Some(TtfFont {
+        data: data,
+        units_per_em: upm.to_f64(),
+        index_to_loc_fmt: loc_fmt,
+        num_glyphs: ng,
+        num_hmetrics: nhm,
+        loca_off: loca_off,
+        glyf_off: glyf_off,
+        glyf_len: glyf_len,
+        hmtx_off: hmtx_off,
+        cmap_off: cmap_off,
+    })
+}
+
+pub fn ttf_advance_width(font: TtfFont, gid: u64) -> f64 {
+    if font.hmtx_off == 0 || font.num_hmetrics == 0 { return 0.5 }
+    let idx = if gid < font.num_hmetrics { gid } else { font.num_hmetrics - 1 }
+    let aw = u16_be(font.data, font.hmtx_off + idx * 4)
+    aw.to_f64() / font.units_per_em
+}
+
+// Look up a Unicode codepoint in the TrueType `cmap` table (Format 4).
+pub fn ttf_lookup_gid(font: TtfFont, codepoint: u64) -> u64 {
+    if font.cmap_off == 0 || font.cmap_off + 4 > font.data.len() { return codepoint }
+    let d = font.data
+    let n_tables = u16_be(d, font.cmap_off + 2)
+    let sub_off: u64 = 0
+    let i: u64 = 0
+    while i < n_tables {
+        let rec = font.cmap_off + 4 + i * 8
+        if rec + 8 > d.len() { break }
+        let plat = u16_be(d, rec)
+        let enc = u16_be(d, rec + 2)
+        let off = u32_be(d, rec + 4)
+        if (plat == 3 && enc == 1) || plat == 0 {
+            sub_off = font.cmap_off + off
+            break
+        }
+        i = i + 1
+    }
+    if sub_off == 0 || sub_off + 14 > d.len() { return codepoint }
+    let fmt = u16_be(d, sub_off)
+    if fmt != 4 { return codepoint }
+    let seg_count = u16_be(d, sub_off + 6) / 2
+    let end_off = sub_off + 14
+    let start_off = end_off + seg_count * 2 + 2
+    let delta_off = start_off + seg_count * 2
+    let range_off = delta_off + seg_count * 2
+    let s: u64 = 0
+    while s < seg_count {
+        let end_c = u16_be(d, end_off + s * 2)
+        if codepoint <= end_c {
+            let start_c = u16_be(d, start_off + s * 2)
+            if codepoint >= start_c {
+                let id_delta = i16_be(d, delta_off + s * 2)
+                let id_ro = u16_be(d, range_off + s * 2)
+                if id_ro == 0 {
+                    return ((codepoint.to_i64() + id_delta) & 0xFFFF).to_u64()
+                }
+                let gpos = range_off + s * 2 + id_ro + (codepoint - start_c) * 2
+                let g = u16_be(d, gpos)
+                if g == 0 { return 0 }
+                return ((g.to_i64() + id_delta) & 0xFFFF).to_u64()
+            }
+            return 0
+        }
+        s = s + 1
+    }
+    0
+}
+
+fn ttf_glyph_range(font: TtfFont, gid: u64) -> Option<(u64, u64)> {
+    if gid >= font.num_glyphs { return Option.None }
+    let start: u64 = 0
+    let end: u64 = 0
+    if font.index_to_loc_fmt == 0 {
+        start = u16_be(font.data, font.loca_off + gid * 2) * 2
+        end = u16_be(font.data, font.loca_off + (gid + 1) * 2) * 2
+    } else {
+        start = u32_be(font.data, font.loca_off + gid * 4)
+        end = u32_be(font.data, font.loca_off + (gid + 1) * 4)
+    }
+    if end <= start || font.glyf_off + end > font.data.len() {
+        return Option.None
+    }
+    Option.Some((font.glyf_off + start, font.glyf_off + end))
+}
+
+fn ttf_load_glyph_into(
+    font: TtfFont,
+    gid: u64,
+    m0: f64, m1: f64, m2: f64, m3: f64, tx: f64, ty: f64,
+    mut out_contours: Vec<TtfContour>,
+    depth: u64,
+) {
+    if depth > 8 { return () }
+    let range = ttf_glyph_range(font, gid)
+    let (goff, gend) = match range {
+        Option.Some(r) => r,
+        Option.None => return (),
+    }
+    let d = font.data
+    let n_contours = i16_be(d, goff)
+    let upm = font.units_per_em
+    if n_contours > 0 {
+        let nc = n_contours.to_u64()
+        let p = goff + 10
+        let end_pts: Vec<u64> = []
+        let i: u64 = 0
+        while i < nc {
+            end_pts.push(u16_be(d, p))
+            p = p + 2
+            i = i + 1
+        }
+        let n_pts = end_pts[nc - 1] + 1
+        let inst_len = u16_be(d, p)
+        p = p + 2 + inst_len
+        if p >= gend { return () }
+        // Read flags
+        let flags: Vec<u8> = Vec.with_capacity<u8>(n_pts)
+        while flags.len() < n_pts && p < gend {
+            let f = d[p]
+            p = p + 1
+            flags.push(f)
+            if (f & 8) != 0 && p < gend {
+                let rep = d[p].to_u64()
+                p = p + 1
+                let r: u64 = 0
+                while r < rep && flags.len() < n_pts {
+                    flags.push(f)
+                    r = r + 1
+                }
+            }
+        }
+        if flags.len() < n_pts { return () }
+        // Read X deltas
+        let xs: Vec<f64> = Vec.with_capacity<f64>(n_pts)
+        let cur_x: i64 = 0
+        let xi: u64 = 0
+        while xi < n_pts {
+            let f = flags[xi]
+            if (f & 2) != 0 {
+                if p >= gend { break }
+                let dx = d[p].to_i64()
+                p = p + 1
+                if (f & 16) != 0 { cur_x = cur_x + dx } else { cur_x = cur_x - dx }
+            } else {
+                if (f & 16) == 0 {
+                    if p + 2 > gend { break }
+                    cur_x = cur_x + i16_be(d, p)
+                    p = p + 2
+                }
+            }
+            xs.push(cur_x.to_f64())
+            xi = xi + 1
+        }
+        // Read Y deltas
+        let ys: Vec<f64> = Vec.with_capacity<f64>(n_pts)
+        let cur_y: i64 = 0
+        let yi: u64 = 0
+        while yi < n_pts {
+            let f = flags[yi]
+            if (f & 4) != 0 {
+                if p >= gend { break }
+                let dy = d[p].to_i64()
+                p = p + 1
+                if (f & 32) != 0 { cur_y = cur_y + dy } else { cur_y = cur_y - dy }
+            } else {
+                if (f & 32) == 0 {
+                    if p + 2 > gend { break }
+                    cur_y = cur_y + i16_be(d, p)
+                    p = p + 2
+                }
+            }
+            ys.push(cur_y.to_f64())
+            yi = yi + 1
+        }
+        if xs.len() < n_pts || ys.len() < n_pts { return () }
+        // Build contours
+        let start_pt: u64 = 0
+        let ci: u64 = 0
+        while ci < nc {
+            let end_pt = end_pts[ci]
+            let pts: Vec<TtfPoint> = []
+            let k = start_pt
+            while k <= end_pt {
+                let raw_x = (xs[k] * m0 + ys[k] * m2 + tx) / upm
+                let raw_y = (xs[k] * m1 + ys[k] * m3 + ty) / upm
+                let on_c = (flags[k] & 1) != 0
+                pts.push(TtfPoint { x: raw_x, y: raw_y, on_curve: on_c })
+                k = k + 1
+            }
+            out_contours.push(TtfContour { pts: pts })
+            start_pt = end_pt + 1
+            ci = ci + 1
+        }
+    } else if n_contours < 0 {
+        // Compound glyph
+        let p = goff + 10
+        loop {
+            if p + 4 > gend { break }
+            let cflags = u16_be(d, p)
+            let cgid = u16_be(d, p + 2)
+            p = p + 4
+            let dx: f64 = 0.0
+            let dy: f64 = 0.0
+            if (cflags & 1) != 0 {
+                // ARG_1_AND_2_ARE_WORDS
+                if (cflags & 2) != 0 {
+                    dx = i16_be(d, p).to_f64()
+                    dy = i16_be(d, p + 2).to_f64()
+                }
+                p = p + 4
+            } else {
+                if (cflags & 2) != 0 {
+                    let b0 = d[p].to_i64()
+                    let b1 = d[p + 1].to_i64()
+                    dx = (if b0 >= 128 { b0 - 256 } else { b0 }).to_f64()
+                    dy = (if b1 >= 128 { b1 - 256 } else { b1 }).to_f64()
+                }
+                p = p + 2
+            }
+            let a: f64 = 1.0
+            let b: f64 = 0.0
+            let c: f64 = 0.0
+            let e: f64 = 1.0
+            if (cflags & 8) != 0 {
+                // WE_HAVE_A_SCALE
+                let s = i16_be(d, p).to_f64() / 16384.0
+                a = s
+                e = s
+                p = p + 2
+            } else if (cflags & 64) != 0 {
+                // WE_HAVE_AN_X_AND_Y_SCALE
+                a = i16_be(d, p).to_f64() / 16384.0
+                e = i16_be(d, p + 2).to_f64() / 16384.0
+                p = p + 4
+            } else if (cflags & 128) != 0 {
+                // WE_HAVE_A_TWO_BY_TWO
+                a = i16_be(d, p).to_f64() / 16384.0
+                b = i16_be(d, p + 2).to_f64() / 16384.0
+                c = i16_be(d, p + 4).to_f64() / 16384.0
+                e = i16_be(d, p + 6).to_f64() / 16384.0
+                p = p + 8
+            }
+            let nm0 = a * m0 + b * m2
+            let nm1 = a * m1 + b * m3
+            let nm2 = c * m0 + e * m2
+            let nm3 = c * m1 + e * m3
+            let ntx = dx * m0 + dy * m2 + tx
+            let nty = dx * m1 + dy * m3 + ty
+            ttf_load_glyph_into(font, cgid, nm0, nm1, nm2, nm3, ntx, nty, mut out_contours, depth + 1)
+            if (cflags & 32) == 0 { break }
+        }
+    }
+}
+
+pub fn ttf_load_glyph(font: TtfFont, gid: u64) -> TtfGlyph {
+    let contours: Vec<TtfContour> = []
+    ttf_load_glyph_into(font, gid, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, mut contours, 0)
+    TtfGlyph { contours: contours, advance: ttf_advance_width(font, gid) }
+}
+
+pub fn ttf_glyph_to_segments(glyph: TtfGlyph, m0: f64, m1: f64, m2: f64, m3: f64, tx: f64, ty: f64) -> Vec<(f64, f64, f64, f64)> {
+    // Returns flattened line segments (x0, y0, x1, y1) in target space
+    let segs: Vec<(f64, f64, f64, f64)> = []
+    let ci: u64 = 0
+    while ci < glyph.contours.len() {
+        let pts = glyph.contours[ci].pts
+        let np = pts.len()
+        if np < 2 {
+            ci = ci + 1
+            continue
+        }
+        // Build closed sequence with implied on-curve points
+        let norm: Vec<TtfPoint> = []
+        let pi: u64 = 0
+        while pi < np {
+            let p_cur = pts[pi]
+            let p_next = pts[(pi + 1) % np]
+            norm.push(p_cur)
+            if !p_cur.on_curve && !p_next.on_curve {
+                norm.push(TtfPoint {
+                    x: (p_cur.x + p_next.x) * 0.5,
+                    y: (p_cur.y + p_next.y) * 0.5,
+                    on_curve: true,
+                })
+            }
+            pi = pi + 1
+        }
+        let nn = norm.len()
+        let start_idx: u64 = 0
+        let found_on = false
+        let si: u64 = 0
+        while si < nn {
+            if norm[si].on_curve {
+                start_idx = si
+                found_on = true
+                break
+            }
+            si = si + 1
+        }
+        if !found_on {
+            ci = ci + 1
+            continue
+        }
+        let cur_x = norm[start_idx].x * m0 + norm[start_idx].y * m2 + tx
+        let cur_y = norm[start_idx].x * m1 + norm[start_idx].y * m3 + ty
+        let k: u64 = 1
+        while k <= nn {
+            let idx = (start_idx + k) % nn
+            let p = norm[idx]
+            if p.on_curve {
+                let nx = p.x * m0 + p.y * m2 + tx
+                let ny = p.x * m1 + p.y * m3 + ty
+                segs.push((cur_x, cur_y, nx, ny))
+                cur_x = nx
+                cur_y = ny
+                k = k + 1
+            } else {
+                let cx = p.x * m0 + p.y * m2 + tx
+                let cy = p.x * m1 + p.y * m3 + ty
+                let next_idx = (start_idx + k + 1) % nn
+                let ep = norm[next_idx]
+                let ex = ep.x * m0 + ep.y * m2 + tx
+                let ey = ep.x * m1 + ep.y * m3 + ty
+                // Flatten quadratic Bezier into 6 linear steps
+                let px = cur_x
+                let py = cur_y
+                let step: u64 = 1
+                while step <= 6 {
+                    let t = step.to_f64() / 6.0
+                    let u = 1.0 - t
+                    let qx = u * u * cur_x + 2.0 * u * t * cx + t * t * ex
+                    let qy = u * u * cur_y + 2.0 * u * t * cy + t * t * ey
+                    segs.push((px, py, qx, qy))
+                    px = qx
+                    py = qy
+                    step = step + 1
+                }
+                cur_x = ex
+                cur_y = ey
+                k = k + 2
+            }
+        }
+        ci = ci + 1
+    }
+    segs
+}

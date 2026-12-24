@@ -1,0 +1,487 @@
+namespace pageblood
+
+// Text extraction (/ToUnicode CMaps), document outlines (/Outlines),
+// and clickable link annotations (/Annots).
+
+pub struct ToUnicodeMap {
+    pub map: Map<u64, str>,
+    pub code_len: u64,
+}
+
+fn utf16be_to_utf8(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i + 1 < bytes.len() {
+        let u = (bytes[i].to_u64() << 8) | bytes[i + 1].to_u64()
+        i = i + 2
+        if u >= 0xD800 && u <= 0xDBFF && i + 1 < bytes.len() {
+            let lo = (bytes[i].to_u64() << 8) | bytes[i + 1].to_u64()
+            if lo >= 0xDC00 && lo <= 0xDFFF {
+                i = i + 2
+                let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+                push_utf8_cp(mut out, cp)
+                continue
+            }
+        }
+        push_utf8_cp(mut out, u)
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn push_utf8_cp(mut out: std.bytes.Bytes, cp: u64) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xC0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xE0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp <= 0x10FFFF {
+        out.push_byte((0xF0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+fn hex_bytes_to_u64(b: [u8]) -> u64 {
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        v = (v << 8) | b[i].to_u64()
+        i = i + 1
+    }
+    v
+}
+
+pub fn parse_tounicode_cmap(data: [u8]) -> ToUnicodeMap {
+    let map: Map<u64, str> = Map.new()
+    let code_len: u64 = 2
+    let p: u64 = 0
+    let n = data.len()
+    while p < n {
+        p = skip_ws_comments(data, p)
+        if p >= n { break }
+        if match_keyword(data, p, "beginbfchar") {
+            p = skip_ws_comments(data, p + 11)
+            while p < n && !match_keyword(data, p, "endbfchar") {
+                if data[p] == 60 {
+                    let r1: Option<(Vec<u8>, u64)> = try { Option.Some(parse_hex_string(data, p)?) } catch { PdfError { .. } => Option.None }
+                    match r1 {
+                        Option.Some((src, p1)) => {
+                            let p2 = skip_ws_comments(data, p1)
+                            if p2 < n && data[p2] == 60 {
+                                let r2: Option<(Vec<u8>, u64)> = try { Option.Some(parse_hex_string(data, p2)?) } catch { PdfError { .. } => Option.None }
+                                match r2 {
+                                    Option.Some((dst, p3)) => {
+                                        if src.len() > 0 { code_len = src.len() }
+                                        map.insert(hex_bytes_to_u64(src), utf16be_to_utf8(dst))
+                                        p = skip_ws_comments(data, p3)
+                                        continue
+                                    },
+                                    Option.None => (),
+                                }
+                            }
+                            p = p1
+                        },
+                        Option.None => p = p + 1,
+                    }
+                } else {
+                    p = p + 1
+                }
+            }
+            if match_keyword(data, p, "endbfchar") { p = p + 9 }
+        } else if match_keyword(data, p, "beginbfrange") {
+            p = skip_ws_comments(data, p + 12)
+            while p < n && !match_keyword(data, p, "endbfrange") {
+                if data[p] == 60 {
+                    let r1: Option<(Vec<u8>, u64)> = try { Option.Some(parse_hex_string(data, p)?) } catch { PdfError { .. } => Option.None }
+                    match r1 {
+                        Option.Some((src_lo, p1)) => {
+                            let p2 = skip_ws_comments(data, p1)
+                            let r2: Option<(Vec<u8>, u64)> = try { Option.Some(parse_hex_string(data, p2)?) } catch { PdfError { .. } => Option.None }
+                            match r2 {
+                                Option.Some((src_hi, p3)) => {
+                                    if src_lo.len() > 0 { code_len = src_lo.len() }
+                                    let lo = hex_bytes_to_u64(src_lo)
+                                    let hi = hex_bytes_to_u64(src_hi)
+                                    let p4 = skip_ws_comments(data, p3)
+                                    if p4 < n && data[p4] == 60 {
+                                        let r3: Option<(Vec<u8>, u64)> = try { Option.Some(parse_hex_string(data, p4)?) } catch { PdfError { .. } => Option.None }
+                                        match r3 {
+                                            Option.Some((dst, p5)) => {
+                                                let base_cp = hex_bytes_to_u64(dst)
+                                                let c = lo
+                                                let off: u64 = 0
+                                                while c <= hi && off < 4096 {
+                                                    let b = std.bytes.Bytes.new()
+                                                    push_utf8_cp(mut b, base_cp + off)
+                                                    let s = try { b.to_str()? } catch { std.Malformed { .. } => "" }
+                                                    map.insert(c, move s)
+                                                    c = c + 1
+                                                    off = off + 1
+                                                }
+                                                p = skip_ws_comments(data, p5)
+                                                continue
+                                            },
+                                            Option.None => (),
+                                        }
+                                    } else if p4 < n && data[p4] == 91 {
+                                        let ap = skip_ws_comments(data, p4 + 1)
+                                        let c = lo
+                                        while ap < n && data[ap] != 93 && c <= hi {
+                                            if data[ap] == 60 {
+                                                let rd: Option<(Vec<u8>, u64)> = try { Option.Some(parse_hex_string(data, ap)?) } catch { PdfError { .. } => Option.None }
+                                                match rd {
+                                                    Option.Some((dst, np)) => {
+                                                        map.insert(c, utf16be_to_utf8(dst))
+                                                        ap = skip_ws_comments(data, np)
+                                                        c = c + 1
+                                                        continue
+                                                    },
+                                                    Option.None => (),
+                                                }
+                                            }
+                                            ap = ap + 1
+                                        }
+                                        if ap < n && data[ap] == 93 { ap = ap + 1 }
+                                        p = skip_ws_comments(data, ap)
+                                        continue
+                                    }
+                                    p = p4
+                                },
+                                Option.None => p = p1,
+                            }
+                        },
+                        Option.None => p = p + 1,
+                    }
+                } else {
+                    p = p + 1
+                }
+            }
+            if match_keyword(data, p, "endbfrange") { p = p + 10 }
+        } else {
+            p = p + 1
+        }
+    }
+    ToUnicodeMap { map: map, code_len: code_len }
+}
+
+fn pdf_string_to_str(bytes: [u8]) -> str {
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        return utf16be_to_utf8(bytes[2..bytes.len()])
+    }
+    bytes_to_ascii(bytes)
+}
+
+fn decode_pdf_text_bytes(raw: [u8], cmap_opt: Option<view ToUnicodeMap>) -> str {
+    let out = ""
+    match cmap_opt {
+        Option.Some(cm) => {
+            let step = if cm.code_len == 1 { 1 } else { 2 }
+            let i: u64 = 0
+            while i + step <= raw.len() {
+                let code: u64 = if step == 1 {
+                    raw[i].to_u64()
+                } else {
+                    (raw[i].to_u64() << 8) | raw[i + 1].to_u64()
+                }
+                match cm.map.lookup(code) {
+                    Option.Some(s) => out.push(s),
+                    Option.None => {
+                        if code >= 32 && code < 127 {
+                            let b = std.bytes.Bytes.new()
+                            b.push_byte(code.to_u8())
+                            let ch = try { b.to_str()? } catch { std.Malformed { .. } => "" }
+                            out.push(ch)
+                        }
+                    },
+                }
+                i = i + step
+            }
+        },
+        Option.None => {
+            out.push(bytes_to_ascii(raw))
+        },
+    }
+    out
+}
+
+pub fn extract_page_text(doc: PdfDoc, page_index: u64) -> str fails { PdfError } {
+    let pages = get_page_refs(doc)?
+    if page_index >= pages.len() {
+        fail PdfError { msg: "page index out of range", at: 0 }
+    }
+    let pobj = get_object(doc, pages[page_index].num)?
+    let pd = match pobj {
+        PdfObj.Dict(d) => d,
+        _ => fail PdfError { msg: "page not a dict", at: 0 },
+    }
+    // Load /ToUnicode maps for fonts on this page
+    let font_names: Vec<str> = []
+    let font_cmaps: Vec<Option<ToUnicodeMap>> = []
+    match page_get_inherited(doc, pd, "Resources")? {
+        Option.Some(ro) => {
+            match resolve(doc, ro)? {
+                PdfObj.Dict(rd) => {
+                    match dict_get(rd, "Font") {
+                        Option.Some(fo) => {
+                            match resolve(doc, fo.clone())? {
+                                PdfObj.Dict(fd) => {
+                                    let fi: u64 = 0
+                                    while fi < fd.len() {
+                                        let fname = fd[fi].key.clone()
+                                        let cm_opt: Option<ToUnicodeMap> = Option.None
+                                        match resolve(doc, fd[fi].val.clone())? {
+                                            PdfObj.Dict(fdef) => {
+                                                match dict_get(fdef, "ToUnicode") {
+                                                    Option.Some(tu) => {
+                                                        let tu_bytes = get_stream_bytes(doc, tu.clone())?
+                                                        cm_opt = Option.Some(parse_tounicode_cmap(tu_bytes))
+                                                    },
+                                                    Option.None => (),
+                                                }
+                                            },
+                                            _ => (),
+                                        }
+                                        font_names.push(fname)
+                                        font_cmaps.push(cm_opt)
+                                        fi = fi + 1
+                                    }
+                                },
+                                _ => (),
+                            }
+                        },
+                        Option.None => (),
+                    }
+                },
+                _ => (),
+            }
+        },
+        Option.None => (),
+    }
+
+    let content = get_page_contents(doc, pd)?
+    let ops = parse_content_ops(content)
+    let out = ""
+    let cur_font: i64 = -1
+    let last_y: f64 = -1e9
+    let cur_y: f64 = 0.0
+    let oi: u64 = 0
+    while oi < ops.len() {
+        let op = ops[oi]
+        let nm = op.name
+        let args = op.args
+        if nm == "Tf" && args.len() >= 1 {
+            match args[0] {
+                PdfObj.Name(fnm) => {
+                    let i: u64 = 0
+                    cur_font = -1
+                    while i < font_names.len() {
+                        if font_names[i] == fnm { cur_font = i.to_i64(); break }
+                        i = i + 1
+                    }
+                },
+                _ => (),
+            }
+        } else if nm == "Tm" && args.len() >= 6 {
+            cur_y = obj_as_f64(args[5])
+            if last_y > -1e8 {
+                let dy = if cur_y > last_y { cur_y - last_y } else { last_y - cur_y }
+                if dy > 2.0 { out.push("\n") } else if out.len() > 0 { out.push(" ") }
+            }
+            last_y = cur_y
+        } else if (nm == "Td" || nm == "TD") && args.len() >= 2 {
+            let ty = obj_as_f64(args[1])
+            let dy = if ty >= 0.0 { ty } else { -ty }
+            if dy > 2.0 && out.len() > 0 { out.push("\n") }
+            cur_y = cur_y + ty
+            last_y = cur_y
+        } else if nm == "T*" {
+            if out.len() > 0 { out.push("\n") }
+        } else if nm == "Tj" && args.len() >= 1 {
+            match args[0] {
+                PdfObj.Str(raw) => {
+                    if cur_font >= 0 && cur_font.to_u64() < font_cmaps.len() {
+                        match font_cmaps[cur_font.to_u64()] {
+                            Option.Some(cm) => out.push(decode_pdf_text_bytes(raw, Option.Some(cm))),
+                            Option.None => out.push(decode_pdf_text_bytes(raw, Option.None)),
+                        }
+                    } else {
+                        out.push(decode_pdf_text_bytes(raw, Option.None))
+                    }
+                },
+                _ => (),
+            }
+        } else if nm == "TJ" && args.len() >= 1 {
+            match args[0] {
+                PdfObj.Array(arr) => {
+                    let ai: u64 = 0
+                    while ai < arr.len() {
+                        match arr[ai] {
+                            PdfObj.Str(raw) => {
+                                if cur_font >= 0 && cur_font.to_u64() < font_cmaps.len() {
+                                    match font_cmaps[cur_font.to_u64()] {
+                                        Option.Some(cm) => out.push(decode_pdf_text_bytes(raw, Option.Some(cm))),
+                                        Option.None => out.push(decode_pdf_text_bytes(raw, Option.None)),
+                                    }
+                                } else {
+                                    out.push(decode_pdf_text_bytes(raw, Option.None))
+                                }
+                            },
+                            PdfObj.Int(n) => {
+                                if n < -150 { out.push(" ") }
+                            },
+                            PdfObj.Real(x) => {
+                                if x < -150.0 { out.push(" ") }
+                            },
+                            _ => (),
+                        }
+                        ai = ai + 1
+                    }
+                },
+                _ => (),
+            }
+        }
+        oi = oi + 1
+    }
+    out
+}
+
+pub struct OutlineItem {
+    pub title: str,
+    pub level: u64,
+}
+
+fn collect_outlines(doc: PdfDoc, item_ref: ObjRef, level: u64, mut out: Vec<OutlineItem>, depth: u64) fails { PdfError } {
+    if depth > 64 { return () }
+    let cur_opt: Option<ObjRef> = Option.Some(item_ref)
+    let guard: u64 = 0
+    while guard < 256 {
+        guard = guard + 1
+        match cur_opt {
+            Option.None => break,
+            Option.Some(r) => {
+                let obj = get_object(doc, r.num)?
+                match obj {
+                    PdfObj.Dict(d) => {
+                        let title = match dict_get(d, "Title") {
+                            Option.Some(PdfObj.Str(tb)) => pdf_string_to_str(tb),
+                            _ => "",
+                        }
+                        if title.len() > 0 {
+                            out.push(OutlineItem { title: title, level: level })
+                        }
+                        match dict_get_ref(d, "First") {
+                            Option.Some(fc) => collect_outlines(doc, fc, level + 1, mut out, depth + 1)?,
+                            Option.None => (),
+                        }
+                        cur_opt = dict_get_ref(d, "Next")
+                    },
+                    _ => break,
+                }
+            },
+        }
+    }
+}
+
+pub fn get_outlines(doc: PdfDoc) -> Vec<OutlineItem> fails { PdfError } {
+    let out: Vec<OutlineItem> = []
+    match dict_get_ref(doc.trailer, "Root") {
+        Option.Some(root_ref) => {
+            match get_object(doc, root_ref.num)? {
+                PdfObj.Dict(rd) => {
+                    match dict_get_ref(rd, "Outlines") {
+                        Option.Some(ol_ref) => {
+                            match get_object(doc, ol_ref.num)? {
+                                PdfObj.Dict(od) => {
+                                    match dict_get_ref(od, "First") {
+                                        Option.Some(first) => collect_outlines(doc, first, 0, mut out, 0)?,
+                                        Option.None => (),
+                                    }
+                                },
+                                _ => (),
+                            }
+                        },
+                        Option.None => (),
+                    }
+                },
+                _ => (),
+            }
+        },
+        Option.None => (),
+    }
+    out
+}
+
+pub struct LinkAnnot {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub uri: str,
+}
+
+pub fn get_page_links(doc: PdfDoc, page_index: u64) -> Vec<LinkAnnot> fails { PdfError } {
+    let out: Vec<LinkAnnot> = []
+    let pages = get_page_refs(doc)?
+    if page_index >= pages.len() { return out }
+    let pobj = get_object(doc, pages[page_index].num)?
+    let pd = match pobj { PdfObj.Dict(d) => d, _ => return out }
+    match dict_get(pd, "Annots") {
+        Option.Some(ao) => {
+            match resolve(doc, ao.clone())? {
+                PdfObj.Array(arr) => {
+                    let i: u64 = 0
+                    while i < arr.len() {
+                        match resolve(doc, arr[i].clone())? {
+                            PdfObj.Dict(ad) => {
+                                let sub = dict_get_name(ad, "Subtype")
+                                if sub == Option.Some("Link") {
+                                    let x0: f64 = 0.0
+                                    let y0: f64 = 0.0
+                                    let x1: f64 = 0.0
+                                    let y1: f64 = 0.0
+                                    match dict_get(ad, "Rect") {
+                                        Option.Some(PdfObj.Array(rc)) => {
+                                            if rc.len() >= 4 {
+                                                x0 = obj_as_f64(rc[0])
+                                                y0 = obj_as_f64(rc[1])
+                                                x1 = obj_as_f64(rc[2])
+                                                y1 = obj_as_f64(rc[3])
+                                            }
+                                        },
+                                        _ => (),
+                                    }
+                                    let uri = ""
+                                    match dict_get(ad, "A") {
+                                        Option.Some(act) => {
+                                            match resolve(doc, act.clone())? {
+                                                PdfObj.Dict(acd) => {
+                                                    match dict_get(acd, "URI") {
+                                                        Option.Some(PdfObj.Str(ub)) => uri = pdf_string_to_str(ub),
+                                                        _ => (),
+                                                    }
+                                                },
+                                                _ => (),
+                                            }
+                                        },
+                                        Option.None => (),
+                                    }
+                                    out.push(LinkAnnot { x0: x0, y0: y0, x1: x1, y1: y1, uri: uri })
+                                }
+                            },
+                            _ => (),
+                        }
+                        i = i + 1
+                    }
+                },
+                _ => (),
+            }
+        },
+        Option.None => (),
+    }
+    out
+}
