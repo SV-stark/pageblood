@@ -1,0 +1,119 @@
+name: PDF.js Corpus Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+env:
+  BLOOD_VERSION: "0.0.22"
+
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          curl -fsSL "$url" -o /tmp/blood.tar.gz
+          mkdir -p /tmp/blood
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+          blood_bin="$(find /tmp/blood -name blood -type f | head -n 1)"
+          if [ -z "$blood_bin" ]; then
+            echo "blood binary not found" >&2
+            exit 1
+          fi
+          chmod +x "$blood_bin"
+          echo "$(dirname "$blood_bin")" >> "$GITHUB_PATH"
+          "$blood_bin" --version
+
+      - name: Check and build pageblood
+        run: |
+          blood check
+          blood build pageblood.main -o ./pageblood --release
+
+      - name: Download and test pdf.js corpus
+        run: |
+          mkdir -p corpus corpus-out
+          # Curated regression PDFs + diverse test cases from mozilla/pdf.js
+          files=(
+            "ArabicCIDTrueType.pdf"
+            "issue13107_reduced.pdf"
+            "alphatrans.pdf"
+            "actual.pdf"
+            "Test-plusminus.pdf"
+            "PDFJS-7562-reduced.pdf"
+          )
+
+          # Also pick 3 extra random small PDFs from the pdf.js test directory
+          extras=$(curl -fsSL -H "User-Agent: pageblood-ci" \
+            "https://api.github.com/repos/mozilla/pdf.js/contents/test/pdfs" \
+            | python3 -c "
+          import json, random, sys
+          items = json.load(sys.stdin)
+          known = set(['ArabicCIDTrueType.pdf','issue13107_reduced.pdf','alphatrans.pdf','actual.pdf','Test-plusminus.pdf','PDFJS-7562-reduced.pdf'])
+          cands = [x['name'] for x in items if x['name'].endswith('.pdf') and 5000 < x['size'] < 150000 and x['name'] not in known]
+          random.shuffle(cands)
+          print('\n'.join(cands[:3]))
+          " || true)
+          while IFS= read -r line; do
+            [ -n "$line" ] && files+=("$line")
+          done <<< "$extras"
+
+          pass=0
+          fail=0
+          {
+            echo "## PDF.js Corpus Results"
+            echo ""
+            echo "| PDF | Status | Output Size | Time (ms) |"
+            echo "| :--- | :---: | ---: | ---: |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for f in "${files[@]}"; do
+            url="https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/${f}"
+            in_path="corpus/${f}"
+            out_path="corpus-out/${f%.pdf}.png"
+            if ! curl -fsSL "$url" -o "$in_path"; then
+              echo "SKIP (download failed): $f"
+              echo "| \`$f\` | SKIP | — | — |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            t0=$(date +%s%3N)
+            if timeout 30 ./pageblood "$in_path" "$out_path" 144 > /tmp/run.log 2>&1 && [ -s "$out_path" ]; then
+              t1=$(date +%s%3N)
+              ms=$((t1 - t0))
+              sz=$(stat -c%s "$out_path")
+              echo "PASS: $f (${sz} bytes, ${ms} ms)"
+              echo "| \`$f\` | PASS | ${sz} B | ${ms} |" >> "$GITHUB_STEP_SUMMARY"
+              pass=$((pass + 1))
+            else
+              t1=$(date +%s%3N)
+              ms=$((t1 - t0))
+              err=$(tr '\n' ' ' < /tmp/run.log | cut -c1-120)
+              echo "FAIL: $f (${ms} ms) — $err"
+              echo "| \`$f\` | FAIL | — | ${ms} |" >> "$GITHUB_STEP_SUMMARY"
+              fail=$((fail + 1))
+            fi
+          done
+
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Total:** ${pass} passed, ${fail} failed." >> "$GITHUB_STEP_SUMMARY"
+          echo "Summary: ${pass} passed, ${fail} failed"
+          # Fail only if curated core regression PDFs failed
+          if [ ! -s "corpus-out/ArabicCIDTrueType.png" ] || [ ! -s "corpus-out/issue13107_reduced.png" ]; then
+            echo "Core regression PDF failed!" >&2
+            exit 1
+          fi
+
+      - name: Upload rendered PNGs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdfjs-corpus-renders
+          path: corpus-out/*.png
+          retention-days: 7
