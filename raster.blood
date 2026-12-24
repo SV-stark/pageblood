@@ -1001,6 +1001,40 @@ fn execute_xobject(
                             },
                             _ => (),
                         }
+                        // Clip Form XObject to its declared /BBox if present
+                        match dict_get(dict, "BBox") {
+                            Option.Some(PdfObj.Array(bb)) => {
+                                if bb.len() >= 4 {
+                                    let bx0 = obj_as_f64(bb[0])
+                                    let by0 = obj_as_f64(bb[1])
+                                    let bx1 = obj_as_f64(bb[2])
+                                    let by1 = obj_as_f64(bb[3])
+                                    let fm_vp = mat_mul(fgs.ctm, viewport)
+                                    let (p0x, p0y) = mat_apply(fm_vp, bx0, by0)
+                                    let (p1x, p1y) = mat_apply(fm_vp, bx1, by0)
+                                    let (p2x, p2y) = mat_apply(fm_vp, bx1, by1)
+                                    let (p3x, p3y) = mat_apply(fm_vp, bx0, by1)
+                                    let lx = p0x
+                                    let rx = p0x
+                                    let ty = p0y
+                                    let by = p0y
+                                    if p1x < lx { lx = p1x }
+                                    if p2x < lx { lx = p2x }
+                                    if p3x < lx { lx = p3x }
+                                    if p1x > rx { rx = p1x }
+                                    if p2x > rx { rx = p2x }
+                                    if p3x > rx { rx = p3x }
+                                    if p1y < ty { ty = p1y }
+                                    if p2y < ty { ty = p2y }
+                                    if p3y < ty { ty = p3y }
+                                    if p1y > by { by = p1y }
+                                    if p2y > by { by = p2y }
+                                    if p3y > by { by = p3y }
+                                    fgs.clip = clip_intersect(fgs.clip, ClipRect { x0: lx, y0: ty, x1: rx, y1: by })
+                                }
+                            },
+                            _ => (),
+                        }
                         let stream_bytes = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
                         let (ff, fg, fx) = load_resources_from_dict(doc, dict)?
                         let use_fonts = if ff.len() > 0 { ff } else { parent_fonts.to_vec() }

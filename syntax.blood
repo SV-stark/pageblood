@@ -981,35 +981,115 @@ pub fn parse_xref_stream_at(data: [u8], pos: u64, mut xref: Vec<XRefEntry>) -> V
     }
 }
 
+// Fallback XRef repair: scan raw PDF bytes for `N G obj` definitions and locate /Catalog.
+pub fn repair_xref(bytes: [u8]) -> (Vec<XRefEntry>, Vec<DictEntry>) {
+    let xref: Vec<XRefEntry> = []
+    let trailer: Vec<DictEntry> = []
+    let n = bytes.len()
+    let p: u64 = 0
+    while p < n {
+        if (p == 0 || is_ws(bytes[p - 1])) && is_digit(bytes[p]) {
+            let r1: Option<(PdfObj, u64)> = try { Option.Some(parse_number(bytes, p)?) } catch { PdfError { .. } => Option.None }
+            match r1 {
+                Option.Some((PdfObj.Int(obj_num), p1)) => {
+                    if obj_num >= 0 && obj_num < 1_000_000 {
+                        let p2 = skip_ws_comments(bytes, p1)
+                        if p2 < n && is_digit(bytes[p2]) {
+                            let r2: Option<(PdfObj, u64)> = try { Option.Some(parse_number(bytes, p2)?) } catch { PdfError { .. } => Option.None }
+                            match r2 {
+                                Option.Some((PdfObj.Int(gen_num), p3)) => {
+                                    let p4 = skip_ws_comments(bytes, p3)
+                                    if match_keyword(bytes, p4, "obj") && gen_num >= 0 {
+                                        let idx = obj_num.to_u64()
+                                        ensure_xref_len(mut xref, idx + 1)
+                                        xref[idx] = XRefEntry.InUse { offset: p, gen: gen_num.to_u64() }
+                                        // Check if this object is the document /Catalog
+                                        let ov: Option<(PdfObj, u64)> = try { Option.Some(parse_obj(bytes, p4 + 3, 0)?) } catch { PdfError { .. } => Option.None }
+                                        match ov {
+                                            Option.Some((PdfObj.Dict(d), _)) => {
+                                                if dict_get_name(d, "Type") == Option.Some("Catalog") {
+                                                    trailer.clear()
+                                                    trailer.push(DictEntry { key: "Root", val: PdfObj.Ref(ObjRef { num: idx, gen: gen_num.to_u64() }) })
+                                                }
+                                            },
+                                            _ => (),
+                                        }
+                                        p = p4 + 3
+                                        continue
+                                    }
+                                },
+                                _ => (),
+                            }
+                        }
+                    }
+                },
+                _ => (),
+            }
+        }
+        p = p + 1
+    }
+    (xref, trailer)
+}
+
 pub fn load_pdf(move bytes: Vec<u8>) -> PdfDoc fails { PdfError } {
     let xref: Vec<XRefEntry> = []
-    let start = find_startxref(bytes)?
-    let cur = start
-    let first_trailer: Vec<DictEntry> = []
-    let have_trailer = false
-    let guard: u64 = 0
-    while guard < 32 {
-        guard = guard + 1
-        let p = skip_ws_comments(bytes, cur)
-        let tr = if match_keyword(bytes, p, "xref") {
-            parse_xref_table_at(bytes, p, mut xref)?
-        } else {
-            parse_xref_stream_at(bytes, p, mut xref)?
-        }
-        let prev = dict_get_int(tr, "Prev")
-        if !have_trailer {
-            first_trailer = tr
-            have_trailer = true
-        }
-        match prev {
-            Option.Some(pv) => {
-                if pv <= 0 || pv.to_u64() == cur { break }
-                cur = pv.to_u64()
-            },
-            Option.None => break,
-        }
+    let start_opt: Option<u64> = try { Option.Some(find_startxref(bytes)?) } catch { PdfError { .. } => Option.None }
+    match start_opt {
+        Option.None => {
+            let (rx, rt) = repair_xref(bytes)
+            if rt.len() == 0 {
+                fail PdfError { msg: "startxref not found and repair failed", at: 0 }
+            }
+            return PdfDoc { bytes: bytes, xref: rx, trailer: rt }
+        },
+        Option.Some(start) => {
+            let cur = start
+            let first_trailer: Vec<DictEntry> = []
+            let have_trailer = false
+            let guard: u64 = 0
+            while guard < 32 {
+                guard = guard + 1
+                let p = skip_ws_comments(bytes, cur)
+                let tr_opt: Option<Vec<DictEntry>> = try {
+                    let t = if match_keyword(bytes, p, "xref") {
+                        parse_xref_table_at(bytes, p, mut xref)?
+                    } else {
+                        parse_xref_stream_at(bytes, p, mut xref)?
+                    }
+                    Option.Some(t)
+                } catch {
+                    PdfError { .. } => Option.None,
+                }
+                match tr_opt {
+                    Option.None => {
+                        if !have_trailer {
+                            let (rx, rt) = repair_xref(bytes)
+                            if rt.len() == 0 {
+                                fail PdfError { msg: "xref parse failed and repair failed", at: cur }
+                            }
+                            return PdfDoc { bytes: bytes, xref: rx, trailer: rt }
+                        }
+                        break
+                    },
+                    Option.Some(tr) => {
+                        let prev = dict_get_int(tr, "Prev")
+                        if !have_trailer {
+                            first_trailer = tr
+                            have_trailer = true
+                        }
+                        match prev {
+                            Option.Some(pv) => {
+                                if pv <= 0 || pv.to_u64() == cur { break }
+                                cur = pv.to_u64()
+                            },
+                            Option.None => break,
+                        }
+                    },
+                }
+            }
+            PdfDoc { bytes: bytes, xref: xref, trailer: first_trailer }
+        },
     }
-    PdfDoc { bytes: bytes, xref: xref, trailer: first_trailer }
 }
 
 pub fn get_object(doc: PdfDoc, num: u64) -> PdfObj fails { PdfError } {

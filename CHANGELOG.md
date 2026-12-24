@@ -2,6 +2,17 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.4.0] - 2026-12-25
+
+### Added
+- **Direct RGBA8 rendering (`raster.blood`):** `Pixmap.channels` (`3` RGB8 / `4` RGBA8), `pixmap_white_rgba`, `render_page_tile_to_rgba`, `render_page_to_rgba`, and `session_render_tile_rgba` to eliminate RGB→RGBA conversion copies for GPU viewers.
+- **Fallback XRef repair (`syntax.blood`):** `repair_xref` scans raw PDF bytes for `N G obj` definitions and `/Type /Catalog` when `startxref` is missing or broken.
+- **TrueType `cmap` Format 12 (`ttf.blood`):** non-BMP Unicode codepoint lookup alongside Format 4.
+- **Standard-14 font metrics helper (`ttf.blood`):** `std14_approx_advance` for Courier/Times/Helvetica width estimation.
+- **Form XObject `/BBox` clipping (`raster.blood`):** intersects Form XObject `/BBox` transformed into viewport space with the active clip rect.
+- **Simple TrueType `/ToUnicode` → `cmap` mapping (`raster.blood`):** fixed Georgian/Cyrillic/Greek subset TrueType rendering (verified on `mozilla/pdf.js` `issue13107_reduced.pdf`).
+- **CI workflows:** `pdfjs-corpus.yml` (9/9 passing on push) and `release.yml` (Windows release binary on `v*` tag push).
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

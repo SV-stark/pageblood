@@ -123,6 +123,23 @@ pub fn ttf_lookup_gid(font: TtfFont, codepoint: u64) -> u64 {
     }
     if sub_off == 0 || sub_off + 14 > d.len() { return codepoint }
     let fmt = u16_be(d, sub_off)
+    if fmt == 12 {
+        if sub_off + 16 > d.len() { return 0 }
+        let n_groups = u32_be(d, sub_off + 12)
+        let g: u64 = 0
+        while g < n_groups {
+            let go = sub_off + 16 + g * 12
+            if go + 12 > d.len() { break }
+            let s_code = u32_be(d, go)
+            let e_code = u32_be(d, go + 4)
+            let s_gid = u32_be(d, go + 8)
+            if codepoint >= s_code && codepoint <= e_code {
+                return s_gid + (codepoint - s_code)
+            }
+            g = g + 1
+        }
+        return 0
+    }
     if fmt != 4 { return codepoint }
     let seg_count = u16_be(d, sub_off + 6) / 2
     let end_off = sub_off + 14
@@ -150,6 +167,27 @@ pub fn ttf_lookup_gid(font: TtfFont, codepoint: u64) -> u64 {
         s = s + 1
     }
     0
+}
+
+// Approximate advance widths (in em units) for PDF Standard-14 fallback fonts.
+pub fn std14_approx_advance(font_name: str, ch: u64) -> f64 {
+    if font_name.contains("Courier") {
+        return 0.6
+    }
+    if ch == 32 { return 0.278 }
+    if ch == 105 || ch == 108 || ch == 106 || ch == 46 || ch == 44 || ch == 58 || ch == 59 || ch == 33 {
+        return 0.278
+    }
+    if ch == 109 || ch == 119 || ch == 77 || ch == 87 {
+        return 0.833
+    }
+    if ch >= 65 && ch <= 90 {
+        return if font_name.contains("Times") { 0.667 } else { 0.722 }
+    }
+    if ch >= 48 && ch <= 57 {
+        return 0.556
+    }
+    if font_name.contains("Times") { 0.444 } else { 0.5 }
 }
 
 fn ttf_glyph_range(font: TtfFont, gid: u64) -> Option<(u64, u64)> {

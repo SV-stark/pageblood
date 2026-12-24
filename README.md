@@ -90,8 +90,8 @@ blood test -k "render pdfjs" --show-output
 
 ### Verified Test PDFs
 
-- **Form GSTR-3B** (`GSTR3B_02AACCR9164K1Z7_072017.pdf`, 2 pages, 144 DPI): embedded Roboto-Medium/Italic/Regular subsets, `₹` symbol, colored tables/borders, and `ca=0.3` diagonal `FILED` watermark.
-- **`mozilla/pdf.js` — `ArabicCIDTrueType.pdf`** (1 page, 144 DPI): 4 Arabic CIDTrueType fonts and weights.
+- **Form GSTR-3B** (`GSTR3B_02AACCR9164K1Z7_072017.pdf`, 2 pages, 144 DPI): embedded Roboto-Medium/Italic/Regular subsets, `₹` symbol, colored tables/borders, `ca=0.3` diagonal `FILED` watermark, and `/ToUnicode` text extraction (1,966 chars).
+- **`mozilla/pdf.js` CI corpus (9/9 passed on push):** `ArabicCIDTrueType.pdf` (27 ms), `issue13107_reduced.pdf` (9 ms), `alphatrans.pdf` (35 ms), `actual.pdf` (21 ms), `Test-plusminus.pdf` (69 ms), `PDFJS-7562-reduced.pdf` (23 ms), `issue11718_reduced.pdf` (6 ms), `issue19326.pdf` (8 ms), `basmala.pdf` (190 ms).
 
 ## Limitations & Roadmap
 
