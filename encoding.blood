@@ -1,0 +1,117 @@
+namespace pageblood
+
+// PDF Standard Encoding tables (WinAnsiEncoding, MacRomanEncoding)
+// and Standard-14 / Type 1 font fallback helpers.
+
+pub fn winansi_to_cp(b: u8) -> u64 {
+    let v = b.to_u64()
+    if v < 128 { return v }
+    match v {
+        128 => 0x20AC, // Euro
+        130 => 0x201A,
+        131 => 0x0192,
+        132 => 0x201E,
+        133 => 0x2026, // ellipsis
+        134 => 0x2020,
+        135 => 0x2021,
+        136 => 0x02C6,
+        137 => 0x2030,
+        138 => 0x0160,
+        139 => 0x2039,
+        140 => 0x0152,
+        142 => 0x017D,
+        145 => 0x2018, // left single quote
+        146 => 0x2019, // right single quote
+        147 => 0x201C, // left double quote
+        148 => 0x201D, // right double quote
+        149 => 0x2022, // bullet
+        150 => 0x2013, // en dash
+        151 => 0x2014, // em dash
+        152 => 0x02DC,
+        153 => 0x2122, // trademark
+        154 => 0x0161,
+        155 => 0x203A,
+        156 => 0x0153,
+        158 => 0x017E,
+        159 => 0x0178,
+        _ => v, // 0xA0..=0xFF match Unicode Latin-1
+    }
+}
+
+pub fn macroman_to_cp(b: u8) -> u64 {
+    let v = b.to_u64()
+    if v < 128 { return v }
+    match v {
+        128 => 0x00C4, 129 => 0x00C5, 130 => 0x00C7, 131 => 0x00C9,
+        132 => 0x00D1, 133 => 0x00D6, 134 => 0x00DC, 135 => 0x00E1,
+        136 => 0x00E0, 137 => 0x00E2, 138 => 0x00E4, 139 => 0x00E3,
+        140 => 0x00E5, 141 => 0x00E7, 142 => 0x00E9, 143 => 0x00E8,
+        144 => 0x00EA, 145 => 0x00EB, 146 => 0x00ED, 147 => 0x00EC,
+        148 => 0x00EE, 149 => 0x00EF, 150 => 0x00F1, 151 => 0x00F3,
+        152 => 0x00F2, 153 => 0x00F4, 154 => 0x00F6, 155 => 0x00F5,
+        156 => 0x00FA, 157 => 0x00F9, 158 => 0x00FB, 159 => 0x00FC,
+        160 => 0x2020, 161 => 0x00B0, 162 => 0x00A2, 163 => 0x00A3,
+        164 => 0x00A7, 165 => 0x2022, 166 => 0x00B6, 167 => 0x00DF,
+        168 => 0x00AE, 169 => 0x00A9, 170 => 0x2122, 171 => 0x00B4,
+        172 => 0x00A8, 173 => 0x2260, 174 => 0x00C6, 175 => 0x00D8,
+        176 => 0x221E, 177 => 0x00B1, 178 => 0x2264, 179 => 0x2265,
+        180 => 0x00A5, 181 => 0x00B5, 182 => 0x2202, 183 => 0x2211,
+        184 => 0x220F, 185 => 0x03C0, 186 => 0x222B, 187 => 0x00AA,
+        188 => 0x00BA, 189 => 0x03A9, 190 => 0x00E6, 191 => 0x00F8,
+        192 => 0x00BF, 193 => 0x00A1, 194 => 0x00AC, 195 => 0x221A,
+        196 => 0x0192, 197 => 0x2248, 198 => 0x2206, 199 => 0x00AB,
+        200 => 0x00BB, 201 => 0x2026, 202 => 0x00A0, 203 => 0x00C0,
+        204 => 0x00C3, 205 => 0x00D5, 206 => 0x0152, 207 => 0x0153,
+        208 => 0x2013, 209 => 0x2014, 210 => 0x201C, 211 => 0x201D,
+        212 => 0x2018, 213 => 0x2019, 214 => 0x00F7, 215 => 0x25CA,
+        216 => 0x00FF, 217 => 0x0178, 218 => 0x2044, 219 => 0x20AC,
+        220 => 0x2039, 221 => 0x203A, 222 => 0xFB01, 223 => 0xFB02,
+        224 => 0x2021, 225 => 0x00B7, 226 => 0x201A, 227 => 0x201E,
+        228 => 0x2030, 229 => 0x00C2, 230 => 0x00CA, 231 => 0x00C1,
+        232 => 0x00CB, 233 => 0x00C8, 234 => 0x00CD, 235 => 0x00CE,
+        236 => 0x00CF, 237 => 0x00CC, 238 => 0x00D3, 239 => 0x00D4,
+        240 => 0xF8FF, 241 => 0x00D2, 242 => 0x00DA, 243 => 0x00DB,
+        244 => 0x00D9, 245 => 0x0131, 246 => 0x02C6, 247 => 0x02DC,
+        248 => 0x00AF, 249 => 0x02D8, 250 => 0x02D9, 251 => 0x02DA,
+        252 => 0x00B8, 253 => 0x02DD, 254 => 0x02DB, 255 => 0x02C7,
+        _ => v,
+    }
+}
+
+pub fn decode_encoded_bytes(raw: [u8], encoding_name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let is_mac = encoding_name == "MacRomanEncoding"
+    let i: u64 = 0
+    while i < raw.len() {
+        let cp = if is_mac { macroman_to_cp(raw[i]) } else { winansi_to_cp(raw[i]) }
+        push_utf8_cp(mut out, cp)
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+// Detect whether a font dictionary uses CFF / Type 1C (FontFile3) or Type 1 (FontFile).
+pub fn is_standard14_font(base_font: str) -> bool {
+    base_font == "Courier" || base_font == "Courier-Bold" || base_font == "Courier-Oblique" || base_font == "Courier-BoldOblique" ||
+    base_font == "Helvetica" || base_font == "Helvetica-Bold" || base_font == "Helvetica-Oblique" || base_font == "Helvetica-BoldOblique" ||
+    base_font == "Times-Roman" || base_font == "Times-Bold" || base_font == "Times-Italic" || base_font == "Times-BoldItalic" ||
+    base_font == "Symbol" || base_font == "ZapfDingbats"
+}
+
+// Simple rectangular fallback glyph box when rendering Standard-14 / Type 1 / CFF
+// fonts that do not supply an embedded TrueType FontFile2 outline.
+pub fn std14_fallback_box(font_name: str, ch: u64) -> (Vec<(f64, f64, f64, f64)>, f64) {
+    let adv = std14_approx_advance(font_name, ch)
+    let segs: Vec<(f64, f64, f64, f64)> = []
+    if ch <= 32 { return (segs, adv) }
+    // Subtle hairline box matching cap height for non-embedded fallback glyphs
+    let x0: f64 = 0.08
+    let x1: f64 = if adv > 0.16 { adv - 0.08 } else { 0.18 }
+    let y0: f64 = 0.0
+    let y1: f64 = 0.72
+    segs.push((x0, y0, x1, y0))
+    segs.push((x1, y0, x1, y1))
+    segs.push((x1, y1, x0, y1))
+    segs.push((x0, y1, x0, y0))
+    (segs, adv)
+}

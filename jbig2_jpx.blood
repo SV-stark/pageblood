@@ -1,0 +1,276 @@
+namespace pageblood
+
+// JBIG2Decode (ISO/IEC 14492 / ITU-T T.88) segment parser + MMR generic region bridge,
+// and JPXDecode (JPEG 2000 / JP2) box & codestream header parser.
+
+pub struct Jbig2Segment {
+    pub number: u32,
+    pub seg_type: u8,
+    pub page_assoc: u32,
+    pub data_start: u64,
+    pub data_len: u64,
+}
+
+fn jb_u32_be(d: [u8], o: u64) -> u32 {
+    if o + 4 > d.len() { return 0 }
+    (d[o].to_u32() << 24) |
+    (d[o + 1].to_u32() << 16) |
+    (d[o + 2].to_u32() << 8) |
+    d[o + 3].to_u32()
+}
+
+pub fn parse_jbig2_segments(data: [u8]) -> Vec<Jbig2Segment> {
+    let segs: Vec<Jbig2Segment> = []
+    let p: u64 = 0
+    // Skip optional 8-byte JBIG2 file header (0x97 0x4A 0x42 0x32 0x0D 0x0A 0x1A 0x0A)
+    if data.len() >= 9 && data[0] == 0x97 && data[1] == 0x4A && data[2] == 0x42 && data[3] == 0x32 {
+        let flags = data[8]
+        p = 9
+        if (flags & 0x02) == 0 {
+            p = p + 4 // number of pages field
+        }
+    }
+    while p + 6 <= data.len() {
+        let num = jb_u32_be(data, p)
+        p = p + 4
+        let flags = data[p]
+        p = p + 1
+        let seg_type = flags & 0x3F
+        let page_assoc_size_4 = (flags & 0x40) != 0
+        if p >= data.len() { break }
+        let ref_byte = data[p]
+        p = p + 1
+        let ref_count: u64 = (ref_byte >> 5).to_u64()
+        if ref_count == 7 {
+            if p + 3 > data.len() { break }
+            let rc_full = ((ref_byte.to_u64() & 0x1F) << 24) |
+                (data[p].to_u64() << 16) |
+                (data[p + 1].to_u64() << 8) |
+                data[p + 2].to_u64()
+            p = p + 3
+            let ret_bytes = (rc_full + 8) / 8
+            p = p + ret_bytes
+            ref_count = rc_full
+        }
+        let ref_sz: u64 = if num <= 256 { 1 } else if num <= 65536 { 2 } else { 4 }
+        p = p + ref_count * ref_sz
+        let page_assoc: u32 = 0
+        if page_assoc_size_4 {
+            if p + 4 > data.len() { break }
+            page_assoc = jb_u32_be(data, p)
+            p = p + 4
+        } else {
+            if p >= data.len() { break }
+            page_assoc = data[p].to_u32()
+            p = p + 1
+        }
+        if p + 4 > data.len() { break }
+        let data_len = jb_u32_be(data, p).to_u64()
+        p = p + 4
+        let data_start = p
+        segs.push(Jbig2Segment {
+            number: num,
+            seg_type: seg_type,
+            page_assoc: page_assoc,
+            data_start: data_start,
+            data_len: data_len,
+        })
+        if data_len == 0xFFFF_FFFF { break }
+        p = p + data_len
+        if seg_type == 51 { break } // End of file
+    }
+    segs
+}
+
+pub fn decode_jbig2_image(input: [u8], globals: [u8], width: u64, height: u64) -> Option<DecodedImage> {
+    let _gsegs = if globals.len() > 0 { parse_jbig2_segments(globals) } else { [] }
+    let segs = parse_jbig2_segments(input)
+    let i: u64 = 0
+    while i < segs.len() {
+        let s = segs[i]
+        // Immediate generic region (38 = lossless, 39 = immediate)
+        if (s.seg_type == 38 || s.seg_type == 39) && s.data_start + 18 <= input.len() {
+            let off = s.data_start
+            let rw = jb_u32_be(input, off).to_u64()
+            let rh = jb_u32_be(input, off + 4).to_u64()
+            let gflags = input[off + 16]
+            let is_mmr = (gflags & 0x01) != 0
+            let use_w = if rw > 0 { rw } else { width }
+            let use_h = if rh > 0 { rh } else { height }
+            if is_mmr {
+                let hdr_end = off + 17
+                if hdr_end < input.len() {
+                    let payload = input[hdr_end..input.len()]
+                    return Option.Some(decode_ccitt_g4(payload, use_w, use_h, true))
+                }
+            }
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+pub struct JpxHeader {
+    pub width: u64,
+    pub height: u64,
+    pub components: u64,
+    pub bpc: u64,
+}
+
+pub fn parse_jpx_header(data: [u8]) -> Option<JpxHeader> {
+    if data.len() < 12 { return Option.None }
+    // Raw JPEG 2000 codestream: SOC (0xFF4F) + SIZ (0xFF51)
+    if data[0] == 0xFF && data[1] == 0x4F && data[2] == 0xFF && data[3] == 0x51 && data.len() >= 42 {
+        let w = jb_u32_be(data, 8).to_u64()
+        let h = jb_u32_be(data, 12).to_u64()
+        let csiz = ((data[40].to_u64() << 8) | data[41].to_u64())
+        let bpc = if data.len() >= 43 { (data[42].to_u64() & 0x7F) + 1 } else { 8 }
+        return Option.Some(JpxHeader { width: w, height: h, components: csiz, bpc: bpc })
+    }
+    // JP2 container format: walk top-level boxes for 'jp2h' -> 'ihdr'
+    let p: u64 = 0
+    while p + 8 <= data.len() {
+        let lbox = jb_u32_be(data, p).to_u64()
+        let tbox = jb_u32_be(data, p + 4)
+        let hdr_len: u64 = 8
+        let box_len = lbox
+        if lbox == 1 && p + 16 <= data.len() {
+            box_len = jb_u32_be(data, p + 12).to_u64()
+            hdr_len = 16
+        } else if lbox == 0 {
+            box_len = data.len() - p
+        }
+        if box_len < hdr_len || p + box_len > data.len() { break }
+        // 'jp2h' = 0x6A703268, 'ihdr' = 0x69686472
+        if tbox == 0x6A703268 {
+            let sp = p + hdr_len
+            let end = p + box_len
+            while sp + 8 <= end {
+                let sl = jb_u32_be(data, sp).to_u64()
+                let st = jb_u32_be(data, sp + 4)
+                if st == 0x69686472 && sp + 22 <= end {
+                    let h = jb_u32_be(data, sp + 8).to_u64()
+                    let w = jb_u32_be(data, sp + 12).to_u64()
+                    let nc = ((data[sp + 16].to_u64() << 8) | data[sp + 17].to_u64())
+                    let bpc = (data[sp + 18].to_u64() & 0x7F) + 1
+                    return Option.Some(JpxHeader { width: w, height: h, components: nc, bpc: bpc })
+                }
+                if sl < 8 { break }
+                sp = sp + sl
+            }
+        }
+        p = p + box_len
+    }
+    Option.None
+}
+
+pub fn decode_jpx_image(input: [u8]) -> Option<DecodedImage> {
+    let hdr = parse_jpx_header(input)?
+    // Return parsed-geometry placeholder until full EBCOT/MQ wavelet decoder is added
+    let _ = hdr
+    Option.None
+}
+
+// ITU-T T.88 / ISO/IEC 14492 MQ arithmetic decoder core (used by JBIG2 & JPEG2000).
+pub struct MqDecoder {
+    pub data: Vec<u8>,
+    pub pos: u64,
+    pub a: u32,
+    pub c: u32,
+    pub ct: i64,
+}
+
+fn mq_qe(state: u64) -> u32 {
+    let tbl: [u32; 47] = [
+        0x5601, 0x3401, 0x1801, 0x0AC1, 0x0521, 0x0221, 0x5601, 0x5401,
+        0x4801, 0x3801, 0x3001, 0x2401, 0x1C01, 0x1601, 0x5601, 0x5401,
+        0x5101, 0x4801, 0x3801, 0x3401, 0x3001, 0x2801, 0x2401, 0x2201,
+        0x1C01, 0x1801, 0x1601, 0x1401, 0x1201, 0x1101, 0x0AC1, 0x09C1,
+        0x08A1, 0x0521, 0x0441, 0x02A1, 0x0221, 0x0141, 0x0111, 0x0085,
+        0x0049, 0x0025, 0x0015, 0x0009, 0x0005, 0x0001, 0x5601,
+    ]
+    if state < 47 { tbl[state] } else { 0x5601 }
+}
+
+pub fn mq_new(data: [u8]) -> MqDecoder {
+    let b0: u32 = if data.len() > 0 { data[0].to_u32() } else { 0xFF }
+    let mut_d = MqDecoder {
+        data: data.to_vec(),
+        pos: 0,
+        a: 0x8000,
+        c: b0 << 16,
+        ct: 0,
+    }
+    mq_byte_in(mut mut_d)
+    mut_d.c = mut_d.c << 7
+    mut_d.ct = mut_d.ct - 7
+    mut_d
+}
+
+fn mq_byte_in(mut mq: MqDecoder) {
+    let b: u32 = if mq.pos < mq.data.len() { mq.data[mq.pos].to_u32() } else { 0xFF }
+    if b == 0xFF {
+        let b1: u32 = if mq.pos + 1 < mq.data.len() { mq.data[mq.pos + 1].to_u32() } else { 0xFF }
+        if b1 > 0x8F {
+            mq.c = mq.c + 0xFF00
+            mq.ct = 8
+        } else {
+            mq.pos = mq.pos + 1
+            mq.c = mq.c + (b1 << 9)
+            mq.ct = 7
+        }
+    } else {
+        mq.pos = mq.pos + 1
+        let nb: u32 = if mq.pos < mq.data.len() { mq.data[mq.pos].to_u32() } else { 0xFF }
+        mq.c = mq.c + (nb << 8)
+        mq.ct = 8
+    }
+}
+
+pub fn mq_decode_bit(mut mq: MqDecoder, state: u64, mps: u8) -> u8 {
+    let qe = mq_qe(state)
+    mq.a = mq.a - qe
+    let d: u8 = if (mq.c >> 16) < qe {
+        if mq.a < qe { mps } else { mps ^ 1 }
+    } else {
+        mq.c = mq.c - (qe << 16)
+        if mq.a < qe { mps ^ 1 } else { mps }
+    }
+    if mq.a < 0x8000 {
+        while mq.a < 0x8000 {
+            if mq.ct == 0 { mq_byte_in(mut mq) }
+            mq.a = mq.a << 1
+            mq.c = mq.c << 1
+            mq.ct = mq.ct - 1
+        }
+    }
+    d
+}
+
+// JPEG 2000 5-3 reversible inverse discrete wavelet transform (1D lifting).
+pub fn jpx_idwt_53_1d(mut s: Vec<i64>) {
+    let n = s.len()
+    if n < 2 { return () }
+    let half = (n + 1) / 2
+    let out: Vec<i64> = Vec.with_capacity<i64>(n)
+    let i: u64 = 0
+    while i < n { out.push(0); i = i + 1 }
+    // Even samples (low-pass update)
+    let k: u64 = 0
+    while k < half {
+        let d_left = if k > 0 && half + k - 1 < n { s[half + k - 1] } else if half < n { s[half] } else { 0 }
+        let d_right = if half + k < n { s[half + k] } else { d_left }
+        out[2 * k] = s[k] - ((d_left + d_right + 2) / 4)
+        k = k + 1
+    }
+    // Odd samples (high-pass predict)
+    k = 0
+    while half + k < n {
+        let s_left = out[2 * k]
+        let s_right = if 2 * k + 2 < n { out[2 * k + 2] } else { s_left }
+        out[2 * k + 1] = s[half + k] + ((s_left + s_right) / 2)
+        k = k + 1
+    }
+    i = 0
+    while i < n { s[i] = out[i]; i = i + 1 }
+}

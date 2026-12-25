@@ -1,0 +1,187 @@
+namespace pageblood
+
+// All 16 standard PDF blend modes (ISO 32000-1 §11.3.5).
+
+@derive(Copy)
+pub enum BlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+pub fn parse_blend_mode(name: str) -> BlendMode {
+    match name {
+        "Multiply" => BlendMode.Multiply,
+        "Screen" => BlendMode.Screen,
+        "Overlay" => BlendMode.Overlay,
+        "Darken" => BlendMode.Darken,
+        "Lighten" => BlendMode.Lighten,
+        "ColorDodge" => BlendMode.ColorDodge,
+        "ColorBurn" => BlendMode.ColorBurn,
+        "HardLight" => BlendMode.HardLight,
+        "SoftLight" => BlendMode.SoftLight,
+        "Difference" => BlendMode.Difference,
+        "Exclusion" => BlendMode.Exclusion,
+        "Hue" => BlendMode.Hue,
+        "Saturation" => BlendMode.Saturation,
+        "Color" => BlendMode.Color,
+        "Luminosity" => BlendMode.Luminosity,
+        _ => BlendMode.Normal,
+    }
+}
+
+fn bm_min3(a: f64, b: f64, c: f64) -> f64 {
+    let m = if a < b { a } else { b }
+    if c < m { c } else { m }
+}
+
+fn bm_max3(a: f64, b: f64, c: f64) -> f64 {
+    let m = if a > b { a } else { b }
+    if c > m { c } else { m }
+}
+
+fn bm_lum(r: f64, g: f64, b: f64) -> f64 {
+    0.3 * r + 0.59 * g + 0.11 * b
+}
+
+fn bm_sat(r: f64, g: f64, b: f64) -> f64 {
+    bm_max3(r, g, b) - bm_min3(r, g, b)
+}
+
+fn bm_clip_color(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let l = bm_lum(r, g, b)
+    let n = bm_min3(r, g, b)
+    let x = bm_max3(r, g, b)
+    let rr = r
+    let gg = g
+    let bb = b
+    if n < 0.0 && (l - n) > 0.000001 {
+        let s = l / (l - n)
+        rr = l + (rr - l) * s
+        gg = l + (gg - l) * s
+        bb = l + (bb - l) * s
+    }
+    if x > 1.0 && (x - l) > 0.000001 {
+        let s = (1.0 - l) / (x - l)
+        rr = l + (rr - l) * s
+        gg = l + (gg - l) * s
+        bb = l + (bb - l) * s
+    }
+    (clamp01(rr), clamp01(gg), clamp01(bb))
+}
+
+fn bm_set_lum(r: f64, g: f64, b: f64, l: f64) -> (f64, f64, f64) {
+    let d = l - bm_lum(r, g, b)
+    bm_clip_color(r + d, g + d, b + d)
+}
+
+fn bm_sat_scale(v: f64, cmin: f64, s: f64, range: f64) -> f64 {
+    ((v - cmin) * s) / range
+}
+
+fn bm_set_sat(r: f64, g: f64, b: f64, s: f64) -> (f64, f64, f64) {
+    let cmin = bm_min3(r, g, b)
+    let cmax = bm_max3(r, g, b)
+    let range = cmax - cmin
+    if range <= 0.000001 {
+        return (0.0, 0.0, 0.0)
+    }
+    (bm_sat_scale(r, cmin, s, range), bm_sat_scale(g, cmin, s, range), bm_sat_scale(b, cmin, s, range))
+}
+
+fn bm_soft_light_ch(b: f64, s: f64) -> f64 {
+    if s <= 0.5 {
+        b - (1.0 - 2.0 * s) * b * (1.0 - b)
+    } else {
+        let d = if b <= 0.25 {
+            ((16.0 * b - 12.0) * b + 4.0) * b
+        } else {
+            approx_sqrt(b)
+        }
+        b + (2.0 * s - 1.0) * (d - b)
+    }
+}
+
+fn bm_hard_light_ch(b: f64, s: f64) -> f64 {
+    if s <= 0.5 {
+        b * (2.0 * s)
+    } else {
+        let s2 = 2.0 * s - 1.0
+        b + s2 - b * s2
+    }
+}
+
+fn bm_color_dodge_ch(b: f64, s: f64) -> f64 {
+    if b <= 0.0 { 0.0 }
+    else if s >= 1.0 { 1.0 }
+    else {
+        let v = b / (1.0 - s)
+        if v < 1.0 { v } else { 1.0 }
+    }
+}
+
+fn bm_color_burn_ch(b: f64, s: f64) -> f64 {
+    if b >= 1.0 { 1.0 }
+    else if s <= 0.0 { 0.0 }
+    else {
+        let v = (1.0 - b) / s
+        let m = if v < 1.0 { v } else { 1.0 }
+        1.0 - m
+    }
+}
+
+pub fn apply_blend_mode(mode: BlendMode, dr: f64, dg: f64, db: f64, sr: f64, sg: f64, sb: f64) -> (f64, f64, f64) {
+    match mode {
+        BlendMode.Normal => (sr, sg, sb),
+        BlendMode.Multiply => (dr * sr, dg * sg, db * sb),
+        BlendMode.Screen => (dr + sr - dr * sr, dg + sg - dg * sg, db + sb - db * sb),
+        BlendMode.Overlay => (bm_hard_light_ch(sr, dr), bm_hard_light_ch(sg, dg), bm_hard_light_ch(sb, db)),
+        BlendMode.Darken => (
+            if dr < sr { dr } else { sr },
+            if dg < sg { dg } else { sg },
+            if db < sb { db } else { sb },
+        ),
+        BlendMode.Lighten => (
+            if dr > sr { dr } else { sr },
+            if dg > sg { dg } else { sg },
+            if db > sb { db } else { sb },
+        ),
+        BlendMode.ColorDodge => (bm_color_dodge_ch(dr, sr), bm_color_dodge_ch(dg, sg), bm_color_dodge_ch(db, sb)),
+        BlendMode.ColorBurn => (bm_color_burn_ch(dr, sr), bm_color_burn_ch(dg, sg), bm_color_burn_ch(db, sb)),
+        BlendMode.HardLight => (bm_hard_light_ch(dr, sr), bm_hard_light_ch(dg, sg), bm_hard_light_ch(db, sb)),
+        BlendMode.SoftLight => (bm_soft_light_ch(dr, sr), bm_soft_light_ch(dg, sg), bm_soft_light_ch(db, sb)),
+        BlendMode.Difference => (
+            if dr > sr { dr - sr } else { sr - dr },
+            if dg > sg { dg - sg } else { sg - dg },
+            if db > sb { db - sb } else { sb - db },
+        ),
+        BlendMode.Exclusion => (
+            dr + sr - 2.0 * dr * sr,
+            dg + sg - 2.0 * dg * sg,
+            db + sb - 2.0 * db * sb,
+        ),
+        BlendMode.Hue => {
+            let (r, g, b) = bm_set_sat(sr, sg, sb, bm_sat(dr, dg, db))
+            bm_set_lum(r, g, b, bm_lum(dr, dg, db))
+        },
+        BlendMode.Saturation => {
+            let (r, g, b) = bm_set_sat(dr, dg, db, bm_sat(sr, sg, sb))
+            bm_set_lum(r, g, b, bm_lum(dr, dg, db))
+        },
+        BlendMode.Color => bm_set_lum(sr, sg, sb, bm_lum(dr, dg, db)),
+        BlendMode.Luminosity => bm_set_lum(dr, dg, db, bm_lum(sr, sg, sb)),
+    }
+}

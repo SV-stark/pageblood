@@ -2,6 +2,23 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.5.0] - 2026-12-25
+
+### Added
+- **Color spaces (`colorspace.blood`):** `ColorSpace` enum (`DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `CalGray`, `CalRGB`, `Lab`, `ICCBased`, `Indexed`, `Separation`, `DeviceN`), `parse_colorspace`, `cs_eval_color`, and `expand_indexed_image` wired into `execute_xobject`.
+- **Standard encodings & vector fallback font (`encoding.blood`, `stroke_font.blood`):** `winansi_to_cp`, `macroman_to_cp`, `decode_encoded_bytes`, `is_standard14_font`, and `std14_fallback_box`. Added pure-Blood ASCII vector stroke glyphs (`stroke_font_glyph`) wired into `draw_text_bytes` so Standard-14, Type 1, and CFF (`FontFile3`) fonts render readable text without embedded TrueType outlines.
+- **Annotation `/AP` rendering (`raster.blood`):** `render_page_annotations` renders `/Annots` normal appearance (`/N`) Form XObjects transformed into `/Rect` via `/BBox` and `/AS` appearance state.
+- **Blend modes (`blend.blood`, `raster.blood`):** All 16 PDF blend modes (`Normal` through `Luminosity`), stored in `GsEntry` / `GState` via `/BM`, and composited through `blend_pixel_bm` / `fill_rect_bm` (preserving `fill_rect_fast` for `Normal`).
+- **Shadings & dash state (`shading.blood`, `raster.blood`):** `eval_pdf_function` (Type 0 sampled, Type 2 exponential, Type 3 stitching), `render_shading` (Type 2 axial, Type 3 radial), `load_shadings_from_dict`, and `sh` operator dispatch in page and Form XObject content streams. Added `dash_on`/`dash_off`/`dash_phase` state and `d` operator parsing.
+- **Encryption & session helpers (`crypto.blood`, `raster.blood`):** Pure-Blood MD5, RC4 (40/128-bit), FIPS-197 **AES-128/256 CBC** decryption with PKCS#7 unpadding, Rev 2/3/4 key derivation, `parse_security_handler`, `decrypt_object_bytes`, `load_pdf_with_password`, `decrypt_and_decode_stream`, and `open_session_with_password` (wired into `pageblood-gui`).
+- **JBIG2 & JPEG2000 foundations (`jbig2_jpx.blood`, `raster.blood`):** `parse_jbig2_segments`, `decode_jbig2_image` (with `/JBIG2Globals` and MMR→CCITT G4 bridge), `parse_jpx_header`, `decode_jpx_image`, ITU-T T.88 MQ arithmetic decoder core (`MqDecoder`, `mq_new`, `mq_decode_bit`), and 1D 5-3 reversible inverse DWT (`jpx_idwt_53_1d`).
+- **Structured text spans & script detection (`text.blood`):** `TextSpan` struct, `extract_page_text_spans` returning text runs with `(x, y, width, height, font_size)` bounding boxes, and Unicode detectors `is_rtl_codepoint`, `is_indic_codepoint`, and `has_rtl_text`.
+- **Unit tests (`lib.blood`):** Added unit tests covering `Indexed` color spaces, `WinAnsi`/`MacRoman` encodings, blend modes, MD5/RC4, JPX headers, MQ init & 5-3 IDWT, vector stroke glyphs, RTL/Indic detection, and text spans.
+
+### Fixed
+- Fixed `u32` addition overflow trap in `md5_digest` (`crypto.blood`) using wrapping 32-bit addition (`u32_wadd`).
+- Updated hardcoded test output paths in `lib.blood` to match the repository location.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added
@@ -10,7 +27,7 @@ All notable changes to `pageblood` are documented in this file.
 - **TrueType `cmap` Format 12 (`ttf.blood`):** non-BMP Unicode codepoint lookup alongside Format 4.
 - **Standard-14 font metrics helper (`ttf.blood`):** `std14_approx_advance` for Courier/Times/Helvetica width estimation.
 - **Form XObject `/BBox` clipping (`raster.blood`):** intersects Form XObject `/BBox` transformed into viewport space with the active clip rect.
-- **Simple TrueType `/ToUnicode` → `cmap` mapping (`raster.blood`):** fixed Georgian/Cyrillic/Greek subset TrueType rendering (verified on `mozilla/pdf.js` `issue13107_reduced.pdf`).
+- **Simple TrueType `/ToUnicode` → `cmap` mapping (`raster.blood`):** fixed Georgian/Cyrillic/Greek subset TrueType rendering.
 - **CI workflows:** `pdfjs-corpus.yml` (9/9 passing on push) and `release.yml` (Windows release binary on `v*` tag push).
 
 ## [0.3.0] - 2026-12-24
@@ -35,7 +52,7 @@ All notable changes to `pageblood` are documented in this file.
 - **Form XObjects (`Do` with `/Subtype /Form`)** with saved/restored graphics state, `/Matrix` transform, and resource lookup.
 - **Clipping paths (`W` / `W*`)** with active clip rectangle and per-pixel coverage mask support inside `q`/`Q`.
 - **Tile / band rendering API** (`render_page_tile_to_pixmap`) that allocates and rasterizes only the requested `[tile_x, tile_y, tile_w, tile_h]` region at any DPI for bounded memory usage.
-- Unit & integration tests for CCITT G4 decoding, clipping paths, and tile rendering on Form GSTR-3B.
+- Unit & integration tests for CCITT G4 decoding, clipping paths, and tile rendering.
 
 ### Changed
 - Renamed package and namespace from `blood_pdf_raster` to `pageblood` / `pageblood`.
@@ -49,4 +66,4 @@ All notable changes to `pageblood` are documented in this file.
 - Embedded TrueType (`FontFile2` / `CIDFontType2` / `Identity-H`) outline parser (`ttf.blood`).
 - Anti-aliased 2D software rasterizer (`raster.blood`) with graphics state stack, `ca`/`CA` alpha blending, `DeviceGray`/`DeviceRGB`/`DeviceCMYK`, paths, and text rendering.
 - Pure-Blood RGB PNG encoder (`png.blood`).
-- Verified against Form GSTR-3B (`GSTR3B_02AACCR9164K1Z7_072017.pdf`) and `mozilla/pdf.js` `ArabicCIDTrueType.pdf`.
+- Verified end-to-end rendering and text extraction on digital and CID TrueType PDFs.

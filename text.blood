@@ -203,10 +203,184 @@ fn decode_pdf_text_bytes(raw: [u8], cmap_opt: Option<view ToUnicodeMap>) -> str 
             }
         },
         Option.None => {
-            out.push(bytes_to_ascii(raw))
+            out.push(decode_encoded_bytes(raw, "WinAnsiEncoding"))
         },
     }
     out
+}
+
+pub struct TextSpan {
+    pub text: str,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub font_size: f64,
+}
+
+pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fails { PdfError } {
+    let spans: Vec<TextSpan> = []
+    let pages = get_page_refs(doc)?
+    if page_index >= pages.len() {
+        fail PdfError { msg: "page index out of range", at: 0 }
+    }
+    let pobj = get_object(doc, pages[page_index].num)?
+    let pd = match pobj {
+        PdfObj.Dict(d) => d,
+        _ => fail PdfError { msg: "page not a dict", at: 0 },
+    }
+    let font_names: Vec<str> = []
+    let font_cmaps: Vec<Option<ToUnicodeMap>> = []
+    let font_base: Vec<str> = []
+    match page_get_inherited(doc, pd, "Resources")? {
+        Option.Some(ro) => {
+            match resolve(doc, ro)? {
+                PdfObj.Dict(rd) => {
+                    match dict_get(rd, "Font") {
+                        Option.Some(fo) => {
+                            match resolve(doc, fo.clone())? {
+                                PdfObj.Dict(fd) => {
+                                    let fi: u64 = 0
+                                    while fi < fd.len() {
+                                        let fname = fd[fi].key.clone()
+                                        let cm_opt: Option<ToUnicodeMap> = Option.None
+                                        let bname = "Helvetica"
+                                        match resolve(doc, fd[fi].val.clone())? {
+                                            PdfObj.Dict(fdef) => {
+                                                match dict_get_name(fdef, "BaseFont") {
+                                                    Option.Some(bn) => bname = bn,
+                                                    Option.None => (),
+                                                }
+                                                match dict_get(fdef, "ToUnicode") {
+                                                    Option.Some(tu) => {
+                                                        let tu_bytes = get_stream_bytes(doc, tu.clone())?
+                                                        cm_opt = Option.Some(parse_tounicode_cmap(tu_bytes))
+                                                    },
+                                                    Option.None => (),
+                                                }
+                                            },
+                                            _ => (),
+                                        }
+                                        font_names.push(fname)
+                                        font_cmaps.push(cm_opt)
+                                        font_base.push(bname)
+                                        fi = fi + 1
+                                    }
+                                },
+                                _ => (),
+                            }
+                        },
+                        Option.None => (),
+                    }
+                },
+                _ => (),
+            }
+        },
+        Option.None => (),
+    }
+    let content = get_page_contents(doc, pd)?
+    let ops = parse_content_ops(content)
+    let cur_font: i64 = -1
+    let font_size: f64 = 12.0
+    let tx: f64 = 0.0
+    let ty: f64 = 0.0
+    let oi: u64 = 0
+    while oi < ops.len() {
+        let op = ops[oi]
+        let nm = op.name
+        let args = op.args
+        if nm == "Tf" && args.len() >= 2 {
+            match args[0] {
+                PdfObj.Name(fnm) => {
+                    let i: u64 = 0
+                    cur_font = -1
+                    while i < font_names.len() {
+                        if font_names[i] == fnm { cur_font = i.to_i64(); break }
+                        i = i + 1
+                    }
+                },
+                _ => (),
+            }
+            font_size = obj_as_f64(args[1])
+            if font_size < 0.0 { font_size = -font_size }
+        } else if nm == "Tm" && args.len() >= 6 {
+            tx = obj_as_f64(args[4])
+            ty = obj_as_f64(args[5])
+        } else if (nm == "Td" || nm == "TD") && args.len() >= 2 {
+            tx = tx + obj_as_f64(args[0])
+            ty = ty + obj_as_f64(args[1])
+        } else if nm == "Tj" && args.len() >= 1 {
+            match args[0] {
+                PdfObj.Str(raw) => {
+                    let txt = if cur_font >= 0 && cur_font.to_u64() < font_cmaps.len() {
+                        match font_cmaps[cur_font.to_u64()] {
+                            Option.Some(cm) => decode_pdf_text_bytes(raw, Option.Some(cm)),
+                            Option.None => decode_pdf_text_bytes(raw, Option.None),
+                        }
+                    } else {
+                        decode_pdf_text_bytes(raw, Option.None)
+                    }
+                    if txt.len() > 0 {
+                        let bnm = if cur_font >= 0 && cur_font.to_u64() < font_base.len() { font_base[cur_font.to_u64()] } else { "Helvetica" }
+                        let w: f64 = 0.0
+                        let ci: u64 = 0
+                        while ci < raw.len() {
+                            w = w + std14_approx_advance(bnm, raw[ci].to_u64()) * font_size
+                            ci = ci + 1
+                        }
+                        spans.push(TextSpan { text: txt, x: tx, y: ty, width: w, height: font_size, font_size: font_size })
+                        tx = tx + w
+                    }
+                },
+                _ => (),
+            }
+        } else if nm == "TJ" && args.len() >= 1 {
+            match args[0] {
+                PdfObj.Array(arr) => {
+                    let combined = ""
+                    let start_x = tx
+                    let bnm = if cur_font >= 0 && cur_font.to_u64() < font_base.len() { font_base[cur_font.to_u64()] } else { "Helvetica" }
+                    let ai: u64 = 0
+                    while ai < arr.len() {
+                        match arr[ai] {
+                            PdfObj.Str(raw) => {
+                                let part = if cur_font >= 0 && cur_font.to_u64() < font_cmaps.len() {
+                                    match font_cmaps[cur_font.to_u64()] {
+                                        Option.Some(cm) => decode_pdf_text_bytes(raw, Option.Some(cm)),
+                                        Option.None => decode_pdf_text_bytes(raw, Option.None),
+                                    }
+                                } else {
+                                    decode_pdf_text_bytes(raw, Option.None)
+                                }
+                                combined.push(part)
+                                let ci: u64 = 0
+                                while ci < raw.len() {
+                                    tx = tx + std14_approx_advance(bnm, raw[ci].to_u64()) * font_size
+                                    ci = ci + 1
+                                }
+                            },
+                            PdfObj.Int(n) => {
+                                if n < -150 { combined.push(" ") }
+                                tx = tx - (n.to_f64() / 1000.0) * font_size
+                            },
+                            PdfObj.Real(x) => {
+                                if x < -150.0 { combined.push(" ") }
+                                tx = tx - (x / 1000.0) * font_size
+                            },
+                            _ => (),
+                        }
+                        ai = ai + 1
+                    }
+                    if combined.len() > 0 {
+                        spans.push(TextSpan { text: combined, x: start_x, y: ty, width: tx - start_x, height: font_size, font_size: font_size })
+                    }
+                },
+                _ => (),
+            }
+        }
+        oi = oi + 1
+    }
+    spans
 }
 
 pub fn extract_page_text(doc: PdfDoc, page_index: u64) -> str fails { PdfError } {
@@ -422,6 +596,30 @@ pub struct LinkAnnot {
     pub x1: f64,
     pub y1: f64,
     pub uri: str,
+}
+
+pub fn is_rtl_codepoint(cp: u64) -> bool {
+    (cp >= 0x0590 && cp <= 0x05FF) || // Hebrew
+    (cp >= 0x0600 && cp <= 0x06FF) || // Arabic
+    (cp >= 0x0750 && cp <= 0x077F) || // Arabic Supplement
+    (cp >= 0x08A0 && cp <= 0x08FF) || // Arabic Extended-A
+    (cp >= 0xFB50 && cp <= 0xFDFF) || // Arabic Presentation Forms-A
+    (cp >= 0xFE70 && cp <= 0xFEFF)    // Arabic Presentation Forms-B
+}
+
+pub fn is_indic_codepoint(cp: u64) -> bool {
+    cp >= 0x0900 && cp <= 0x0D7F // Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam
+}
+
+pub fn has_rtl_text(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let dec = std.text.decode_char(s, i)
+        if is_rtl_codepoint(dec.c.to_u64()) { return true }
+        let adv = if dec.len > 0 { dec.len } else { 1 }
+        i = i + adv
+    }
+    false
 }
 
 pub fn get_page_links(doc: PdfDoc, page_index: u64) -> Vec<LinkAnnot> fails { PdfError } {

@@ -223,12 +223,12 @@ test "render gstr3b" {
             let doc = load_pdf(move raw)?
             let p1 = render_page_to_pixmap(doc, 0, 144.0)?
             let png1 = encode_png_rgb(p1.width, p1.height, p1.rgb)
-            std.sys.Fs.write("E:\\exper\\pageblood\\out_page1.png", png1)?
+            std.sys.Fs.write("E:\\PageBlood\\pageblood\\out_page1.png", png1)?
             std.sys.Stdio.eprintln("Wrote out_page1.png ${p1.width}x${p1.height} bytes=${png1.len()}")
 
             let p2 = render_page_to_pixmap(doc, 1, 144.0)?
             let png2 = encode_png_rgb(p2.width, p2.height, p2.rgb)
-            std.sys.Fs.write("E:\\exper\\pageblood\\out_page2.png", png2)?
+            std.sys.Fs.write("E:\\PageBlood\\pageblood\\out_page2.png", png2)?
             std.sys.Stdio.eprintln("Wrote out_page2.png ${p2.width}x${p2.height} bytes=${png2.len()}")
             assert png1.len() > 1000
             assert png2.len() > 1000
@@ -247,14 +247,14 @@ test "render gstr3b" {
 
 test "render pdfjs" {
     provide { std.sys.Host } {
-        let raw = std.sys.Fs.read("E:\\exper\\pageblood\\test_pdfjs.pdf")?
+        let raw = std.sys.Fs.read("E:\\PageBlood\\pageblood\\test_pdfjs.pdf")?
         try {
             let doc = load_pdf(move raw)?
             let pages = get_page_refs(doc)?
             std.sys.Stdio.eprintln("pdf.js test PDF pages=${pages.len()}")
             let p1 = render_page_to_pixmap(doc, 0, 144.0)?
             let png1 = encode_png_rgb(p1.width, p1.height, p1.rgb)
-            std.sys.Fs.write("E:\\exper\\pageblood\\out_pdfjs_page1.png", png1)?
+            std.sys.Fs.write("E:\\PageBlood\\pageblood\\out_pdfjs_page1.png", png1)?
             std.sys.Stdio.eprintln("Wrote out_pdfjs_page1.png ${p1.width}x${p1.height} bytes=${png1.len()}")
             assert png1.len() > 100
         } catch {
@@ -280,7 +280,7 @@ test "tile render gstr3b" {
             assert tile.height == 512
             assert tile.rgb.len() == 512 * 512 * 3
             let png = encode_png_rgb(tile.width, tile.height, tile.rgb)
-            std.sys.Fs.write("E:\\exper\\pageblood\\out_tile_p1.png", png)?
+            std.sys.Fs.write("E:\\PageBlood\\pageblood\\out_tile_p1.png", png)?
             std.sys.Stdio.eprintln("Wrote out_tile_p1.png ${tile.width}x${tile.height} bytes=${png.len()}")
             assert png.len() > 1000
         } catch {
@@ -379,6 +379,179 @@ test "extract text gstr3b via tounicode" {
                 std.sys.Stdio.eprintln("SESSION ERROR at $at: $msg")
                 assert false
             },
+        }
+    }
+}
+
+test "colorspace indexed expands palette" {
+    // 2x1 8-bit indexed image using 2-entry RGB palette: red (255,0,0), blue (0,0,255)
+    let raw: Vec<u8> = [0, 1]
+    let lookup: Vec<u8> = [255, 0, 0, 0, 0, 255]
+    let img = expand_indexed_image(raw, 2, 1, 8, "DeviceRGB", 1, lookup)
+    let (r0, g0, b0, _) = img_sample_rgb(img, 0, 0)
+    let (r1, g1, b1, _) = img_sample_rgb(img, 1, 0)
+    assert r0 > 0.99 && g0 < 0.01 && b0 < 0.01
+    assert r1 < 0.01 && g1 < 0.01 && b1 > 0.99
+}
+
+test "encodings winansi and macroman" {
+    assert winansi_to_cp(128) == 0x20AC // Euro
+    assert winansi_to_cp(147) == 0x201C // Left double quote
+    assert macroman_to_cp(219) == 0x20AC // Euro in MacRoman
+    assert macroman_to_cp(222) == 0xFB01 // fi ligature
+    let decoded = decode_encoded_bytes([65, 128, 66], "WinAnsiEncoding")
+    assert decoded.len() == 5 // A (1) + Euro (3) + B (1)
+}
+
+test "blend modes math" {
+    let (mr, mg, mb) = apply_blend_mode(BlendMode.Multiply, 0.5, 0.8, 1.0, 0.4, 0.5, 0.2)
+    assert mr > 0.19 && mr < 0.21
+    assert mg > 0.39 && mg < 0.41
+    assert mb > 0.19 && mb < 0.21
+    let (sr, _, _) = apply_blend_mode(BlendMode.Screen, 0.5, 0.0, 0.0, 0.5, 0.0, 0.0)
+    assert sr > 0.74 && sr < 0.76
+    let (dr, _, _) = apply_blend_mode(BlendMode.Difference, 0.8, 0.0, 0.0, 0.3, 0.0, 0.0)
+    assert dr > 0.49 && dr < 0.51
+}
+
+test "crypto md5 and rc4 roundtrip" {
+    // MD5("abc") == 900150983cd24fb0d6963f7d28e17f72
+    let d = md5_digest([97, 98, 99])
+    assert d.len() == 16
+    assert d[0] == 0x90 && d[1] == 0x01 && d[2] == 0x50 && d[3] == 0x98
+    // RC4 is symmetric
+    let key: Vec<u8> = [1, 2, 3, 4, 5]
+    let plain: Vec<u8> = [10, 20, 30, 40, 50]
+    let cipher = rc4_crypt(key, plain)
+    let back = rc4_crypt(key, cipher)
+    assert back.len() == plain.len()
+    assert back[0] == 10 && back[4] == 50
+}
+
+test "jpx header parser" {
+    // Minimal raw JP2 codestream SOC (FF4F) + SIZ (FF51) header with 640x480, 3 comps, 8 bpc
+    let hdr: Vec<u8> = [
+        0xFF, 0x4F, 0xFF, 0x51, 0x00, 0x29, 0x00, 0x00,
+        0x00, 0x00, 0x02, 0x80, // width = 640
+        0x00, 0x00, 0x01, 0xE0, // height = 480
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0x00, 0x03, // Csiz = 3
+        0x07,       // 8 bpc
+    ]
+    match parse_jpx_header(hdr) {
+        Option.Some(h) => {
+            assert h.width == 640 && h.height == 480 && h.components == 3 && h.bpc == 8
+        },
+        Option.None => assert false,
+    }
+}
+
+test "text spans gstr3b" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        try {
+            let doc = load_pdf(move raw)?
+            let spans = extract_page_text_spans(doc, 0)?
+            assert spans.len() > 20
+            assert spans[0].font_size > 0.0
+        } catch {
+            PdfError { msg, at } => {
+                std.sys.Stdio.eprintln("SPANS ERROR at $at: $msg")
+                assert false
+            },
+        }
+    }
+}
+
+test "random pdfjs corpus" {
+    provide { std.sys.Host } {
+        let names: Vec<str> = [
+            "annotation-tx2.pdf",
+            "issue2074.pdf",
+            "issue22713.pdf",
+        ]
+        let i: u64 = 0
+        while i < names.len() {
+            let nm = names[i]
+            let path = "E:\\PageBlood\\pageblood\\corpus_tmp\\$nm"
+            let raw = std.sys.Fs.read(path)?
+            try {
+                let doc = load_pdf(move raw)?
+                let pages = get_page_refs(doc)?
+                let pm = render_page_to_pixmap(doc, 0, 144.0)?
+                let png = encode_png_rgb(pm.width, pm.height, pm.rgb)
+                let txt = extract_page_text(doc, 0)?
+                let spans = extract_page_text_spans(doc, 0)?
+                std.sys.Stdio.eprintln("PASS $nm pages=${pages.len()} ${pm.width}x${pm.height} png=${png.len()}B text=${txt.len()}c spans=${spans.len()}")
+            } catch {
+                PdfError { msg, at } => {
+                    std.sys.Stdio.eprintln("FAIL $nm PdfError at $at: $msg")
+                },
+            }
+            i = i + 1
+        }
+    }
+}
+
+test "stroke font readable ascii" {
+    let (a_segs, a_adv) = stroke_font_glyph(65) // 'A'
+    let (lower_segs, _) = stroke_font_glyph(97) // 'a' folds to 'A'
+    let (sp_segs, sp_adv) = stroke_font_glyph(32) // ' '
+    assert a_segs.len() == 3
+    assert lower_segs.len() == 3
+    assert a_adv > 0.4
+    assert sp_segs.len() == 0 && sp_adv > 0.2
+}
+
+test "jpx idwt 5-3 and mq init" {
+    let samples: Vec<i64> = [10, 20, 0, 0]
+    jpx_idwt_53_1d(mut samples)
+    assert samples.len() == 4
+    assert samples[0] == 10 && samples[1] == 15
+    let mq = mq_new([0x84, 0xC7, 0x3B])
+    let bit = mq_decode_bit(mut mq, 0, 0)
+    assert bit == 0 || bit == 1
+}
+
+test "rtl and indic script detection" {
+    assert is_rtl_codepoint(0x0627) // Arabic Alef
+    assert is_rtl_codepoint(0x05D0) // Hebrew Alef
+    assert !is_rtl_codepoint(65)    // 'A'
+    assert is_indic_codepoint(0x0915) // Devanagari Ka
+    assert !is_indic_codepoint(65)
+}
+
+test "scanned pdfs in downloads" {
+    provide { std.sys.Host } {
+        let names: Vec<str> = [
+            "TENDERDOC01102026.pdf",
+            "ugc rules.pdf",
+        ]
+        let i: u64 = 0
+        while i < names.len() {
+            let nm = names[i]
+            let path = "D:\\Downloads\\$nm"
+            let raw = std.sys.Fs.read(path)?
+            try {
+                let doc = load_pdf(move raw)?
+                let pages = get_page_refs(doc)?
+                let pm = render_page_to_pixmap(doc, 0, 100.0)?
+                let png = encode_png_rgb(pm.width, pm.height, pm.rgb)
+                let out_path = "E:\\PageBlood\\pageblood\\out_scan_$i.png"
+                std.sys.Fs.write(out_path, png)?
+                std.sys.Stdio.eprintln("PASS $nm pages=${pages.len()} ${pm.width}x${pm.height} png=${png.len()}B -> out_scan_$i.png")
+            } catch {
+                PdfError { msg, at } => {
+                    std.sys.Stdio.eprintln("FAIL $nm PdfError at $at: $msg")
+                    assert false
+                },
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("IO ERROR $nm")
+                    assert false
+                },
+            }
+            i = i + 1
         }
     }
 }

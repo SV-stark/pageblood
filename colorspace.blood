@@ -1,0 +1,379 @@
+namespace pageblood
+
+// PDF Color Space support:
+// DeviceGray, DeviceRGB, DeviceCMYK, CalGray, CalRGB, Lab, ICCBased,
+// Indexed (palette expansion), Separation, and DeviceN.
+
+pub enum ColorSpace {
+    DeviceGray,
+    DeviceRGB,
+    DeviceCMYK,
+    CalGray,
+    CalRGB,
+    Lab {
+        wp_x: f64,
+        wp_y: f64,
+        wp_z: f64,
+        a_min: f64,
+        a_max: f64,
+        b_min: f64,
+        b_max: f64,
+    },
+    ICCBased { n_components: u64 },
+    Indexed {
+        base_name: str,
+        hival: u64,
+        lookup: Vec<u8>,
+    },
+    Separation {
+        alt_name: str,
+    },
+    DeviceN {
+        n_components: u64,
+        alt_name: str,
+    },
+}
+
+pub fn cs_num_components(cs: ColorSpace) -> u64 {
+    match cs {
+        ColorSpace.DeviceGray => 1,
+        ColorSpace.DeviceRGB => 3,
+        ColorSpace.DeviceCMYK => 4,
+        ColorSpace.CalGray => 1,
+        ColorSpace.CalRGB => 3,
+        ColorSpace.Lab { .. } => 3,
+        ColorSpace.ICCBased { n_components } => n_components,
+        ColorSpace.Indexed { .. } => 1,
+        ColorSpace.Separation { .. } => 1,
+        ColorSpace.DeviceN { n_components, .. } => n_components,
+    }
+}
+
+pub fn cs_canonical_name(cs: ColorSpace) -> str {
+    match cs {
+        ColorSpace.DeviceGray => "DeviceGray",
+        ColorSpace.DeviceRGB => "DeviceRGB",
+        ColorSpace.DeviceCMYK => "DeviceCMYK",
+        ColorSpace.CalGray => "DeviceGray",
+        ColorSpace.CalRGB => "DeviceRGB",
+        ColorSpace.Lab { .. } => "Lab",
+        ColorSpace.ICCBased { n_components } => {
+            if n_components == 1 { "DeviceGray" }
+            else if n_components == 4 { "DeviceCMYK" }
+            else { "DeviceRGB" }
+        },
+        ColorSpace.Indexed { .. } => "Indexed",
+        ColorSpace.Separation { alt_name } => alt_name.clone(),
+        ColorSpace.DeviceN { alt_name, .. } => alt_name.clone(),
+    }
+}
+
+fn cs_f64_pow_approx(base: f64, exp: f64) -> f64 {
+    if base <= 0.0 { return 0.0 }
+    if base >= 1.0 && exp == 1.0 { return base }
+    if exp == 2.2 {
+        let s = base * base
+        return s * 0.8 + base * 0.2
+    }
+    if exp == 3.0 { return base * base * base }
+    base
+}
+
+fn lab_inv_f(t: f64) -> f64 {
+    if t >= 6.0 / 29.0 { t * t * t } else { (108.0 / 841.0) * (t - 4.0 / 29.0) }
+}
+
+pub fn lab_to_rgb(l_star: f64, a_star: f64, b_star: f64, wp_x: f64, wp_y: f64, wp_z: f64) -> (f64, f64, f64) {
+    let m = (l_star + 16.0) / 116.0
+    let l_val = m + a_star / 500.0
+    let n_val = m - b_star / 200.0
+    let x = wp_x * lab_inv_f(l_val)
+    let y = wp_y * lab_inv_f(m)
+    let z = wp_z * lab_inv_f(n_val)
+    // XYZ (D65/D50 approx) -> linear sRGB
+    let r = 3.2406 * x - 1.5372 * y - 0.4986 * z
+    let g = -0.9689 * x + 1.8758 * y + 0.0415 * z
+    let b = 0.0557 * x - 0.2040 * y + 1.0570 * z
+    (clamp01(r), clamp01(g), clamp01(b))
+}
+
+pub fn parse_colorspace(doc: PdfDoc, obj: PdfObj) -> ColorSpace fails { PdfError } {
+    let resolved = resolve(doc, obj)?
+    match resolved {
+        PdfObj.Name(nm) => {
+            if nm == "DeviceGray" || nm == "G" { ColorSpace.DeviceGray }
+            else if nm == "DeviceCMYK" || nm == "CMYK" { ColorSpace.DeviceCMYK }
+            else { ColorSpace.DeviceRGB }
+        },
+        PdfObj.Array(arr) => {
+            if arr.len() == 0 { return ColorSpace.DeviceRGB }
+            let kind = match resolve(doc, arr[0].clone())? {
+                PdfObj.Name(n) => n,
+                _ => return ColorSpace.DeviceRGB,
+            }
+            if kind == "CalGray" {
+                ColorSpace.CalGray
+            } else if kind == "CalRGB" {
+                ColorSpace.CalRGB
+            } else if kind == "Lab" {
+                let wp_x: f64 = 0.9505
+                let wp_y: f64 = 1.0
+                let wp_z: f64 = 1.0890
+                let a_min: f64 = -100.0
+                let a_max: f64 = 100.0
+                let b_min: f64 = -100.0
+                let b_max: f64 = 100.0
+                if arr.len() >= 2 {
+                    match resolve(doc, arr[1].clone())? {
+                        PdfObj.Dict(ld) => {
+                            match dict_get(ld, "WhitePoint") {
+                                Option.Some(PdfObj.Array(wp)) => {
+                                    if wp.len() >= 3 {
+                                        wp_x = obj_as_f64(wp[0])
+                                        wp_y = obj_as_f64(wp[1])
+                                        wp_z = obj_as_f64(wp[2])
+                                    }
+                                },
+                                _ => (),
+                            }
+                            match dict_get(ld, "Range") {
+                                Option.Some(PdfObj.Array(rg)) => {
+                                    if rg.len() >= 4 {
+                                        a_min = obj_as_f64(rg[0])
+                                        a_max = obj_as_f64(rg[1])
+                                        b_min = obj_as_f64(rg[2])
+                                        b_max = obj_as_f64(rg[3])
+                                    }
+                                },
+                                _ => (),
+                            }
+                        },
+                        _ => (),
+                    }
+                }
+                ColorSpace.Lab {
+                    wp_x: wp_x, wp_y: wp_y, wp_z: wp_z,
+                    a_min: a_min, a_max: a_max, b_min: b_min, b_max: b_max,
+                }
+            } else if kind == "ICCBased" {
+                let nc: u64 = 3
+                if arr.len() >= 2 {
+                    match resolve(doc, arr[1].clone())? {
+                        PdfObj.Stream { dict, data_start: _, data_len: _ } => {
+                            match dict_get_int(dict, "N") {
+                                Option.Some(n) => {
+                                    if n == 1 || n == 3 || n == 4 { nc = n.to_u64() }
+                                },
+                                Option.None => (),
+                            }
+                        },
+                        _ => (),
+                    }
+                }
+                ColorSpace.ICCBased { n_components: nc }
+            } else if kind == "Indexed" || kind == "I" {
+                let base_name = "DeviceRGB"
+                let hival: u64 = 255
+                let lookup: Vec<u8> = []
+                if arr.len() >= 4 {
+                    let base_cs = parse_colorspace(doc, arr[1].clone())?
+                    base_name = cs_canonical_name(base_cs)
+                    hival = obj_as_f64(arr[2]).to_u64()
+                    if hival > 255 { hival = 255 }
+                    let lobj = resolve(doc, arr[3].clone())?
+                    match lobj {
+                        PdfObj.Str(sb) => lookup = sb,
+                        PdfObj.Stream { dict, data_start, data_len } => {
+                            lookup = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                        },
+                        _ => (),
+                    }
+                }
+                ColorSpace.Indexed { base_name: base_name, hival: hival, lookup: lookup }
+            } else if kind == "Separation" {
+                let alt_name = "DeviceGray"
+                if arr.len() >= 3 {
+                    let alt_cs = parse_colorspace(doc, arr[2].clone())?
+                    alt_name = cs_canonical_name(alt_cs)
+                }
+                ColorSpace.Separation { alt_name: alt_name }
+            } else if kind == "DeviceN" {
+                let nc: u64 = 1
+                let alt_name = "DeviceCMYK"
+                if arr.len() >= 2 {
+                    match resolve(doc, arr[1].clone())? {
+                        PdfObj.Array(names) => { nc = names.len() },
+                        _ => (),
+                    }
+                }
+                if arr.len() >= 3 {
+                    let alt_cs = parse_colorspace(doc, arr[2].clone())?
+                    alt_name = cs_canonical_name(alt_cs)
+                }
+                ColorSpace.DeviceN { n_components: nc, alt_name: alt_name }
+            } else {
+                ColorSpace.DeviceRGB
+            }
+        },
+        _ => ColorSpace.DeviceRGB,
+    }
+}
+
+pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {
+    match cs {
+        ColorSpace.DeviceGray => {
+            let g = if comps.len() >= 1 { clamp01(comps[0]) } else { 0.0 }
+            Color { r: g, g: g, b: g }
+        },
+        ColorSpace.CalGray => {
+            let g = if comps.len() >= 1 { clamp01(comps[0]) } else { 0.0 }
+            Color { r: g, g: g, b: g }
+        },
+        ColorSpace.DeviceRGB => {
+            let r = if comps.len() >= 1 { clamp01(comps[0]) } else { 0.0 }
+            let g = if comps.len() >= 2 { clamp01(comps[1]) } else { r }
+            let b = if comps.len() >= 3 { clamp01(comps[2]) } else { r }
+            Color { r: r, g: g, b: b }
+        },
+        ColorSpace.CalRGB => {
+            let r = if comps.len() >= 1 { clamp01(comps[0]) } else { 0.0 }
+            let g = if comps.len() >= 2 { clamp01(comps[1]) } else { r }
+            let b = if comps.len() >= 3 { clamp01(comps[2]) } else { r }
+            Color { r: r, g: g, b: b }
+        },
+        ColorSpace.DeviceCMYK => {
+            let c = if comps.len() >= 1 { comps[0] } else { 0.0 }
+            let m = if comps.len() >= 2 { comps[1] } else { 0.0 }
+            let y = if comps.len() >= 3 { comps[2] } else { 0.0 }
+            let k = if comps.len() >= 4 { comps[3] } else { 0.0 }
+            cmyk_to_rgb(c, m, y, k)
+        },
+        ColorSpace.Lab { wp_x, wp_y, wp_z, a_min: _, a_max: _, b_min: _, b_max: _ } => {
+            let l = if comps.len() >= 1 { comps[0] } else { 0.0 }
+            let a = if comps.len() >= 2 { comps[1] } else { 0.0 }
+            let b = if comps.len() >= 3 { comps[2] } else { 0.0 }
+            let (r, g, bl) = lab_to_rgb(l, a, b, wp_x, wp_y, wp_z)
+            Color { r: r, g: g, b: bl }
+        },
+        ColorSpace.ICCBased { n_components } => {
+            if n_components == 1 {
+                let g = if comps.len() >= 1 { clamp01(comps[0]) } else { 0.0 }
+                Color { r: g, g: g, b: g }
+            } else if n_components == 4 {
+                let c = if comps.len() >= 1 { comps[0] } else { 0.0 }
+                let m = if comps.len() >= 2 { comps[1] } else { 0.0 }
+                let y = if comps.len() >= 3 { comps[2] } else { 0.0 }
+                let k = if comps.len() >= 4 { comps[3] } else { 0.0 }
+                cmyk_to_rgb(c, m, y, k)
+            } else {
+                let r = if comps.len() >= 1 { clamp01(comps[0]) } else { 0.0 }
+                let g = if comps.len() >= 2 { clamp01(comps[1]) } else { r }
+                let b = if comps.len() >= 3 { clamp01(comps[2]) } else { r }
+                Color { r: r, g: g, b: b }
+            }
+        },
+        ColorSpace.Indexed { base_name, hival, lookup } => {
+            let idx = if comps.len() >= 1 { comps[0].to_u64() } else { 0 }
+            if idx > hival { idx = hival }
+            let base_nc: u64 = if base_name == "DeviceGray" { 1 }
+                else if base_name == "DeviceCMYK" { 4 }
+                else { 3 }
+            let off = idx * base_nc
+            if base_nc == 1 && off < lookup.len() {
+                let g = lookup[off].to_f64() / 255.0
+                Color { r: g, g: g, b: g }
+            } else if base_nc == 4 && off + 3 < lookup.len() {
+                cmyk_to_rgb(
+                    lookup[off].to_f64() / 255.0,
+                    lookup[off + 1].to_f64() / 255.0,
+                    lookup[off + 2].to_f64() / 255.0,
+                    lookup[off + 3].to_f64() / 255.0,
+                )
+            } else if off + 2 < lookup.len() {
+                Color {
+                    r: lookup[off].to_f64() / 255.0,
+                    g: lookup[off + 1].to_f64() / 255.0,
+                    b: lookup[off + 2].to_f64() / 255.0,
+                }
+            } else {
+                Color { r: 0.0, g: 0.0, b: 0.0 }
+            }
+        },
+        ColorSpace.Separation { .. } => {
+            // Tint 0 = white (no ink), tint 1 = full color (black fallback)
+            let t = if comps.len() >= 1 { clamp01(comps[0]) } else { 0.0 }
+            let g = 1.0 - t
+            Color { r: g, g: g, b: g }
+        },
+        ColorSpace.DeviceN { .. } => {
+            // Average tint fallback when alternate TintTransform function is absent
+            let sum: f64 = 0.0
+            let i: u64 = 0
+            while i < comps.len() {
+                sum = sum + clamp01(comps[i])
+                i = i + 1
+            }
+            let avg = if comps.len() > 0 { sum / comps.len().to_f64() } else { 0.0 }
+            let g = 1.0 - clamp01(avg)
+            Color { r: g, g: g, b: g }
+        },
+    }
+}
+
+pub fn expand_indexed_image(
+    raw: [u8],
+    width: u64,
+    height: u64,
+    bpc: u64,
+    base_name: str,
+    hival: u64,
+    lookup: [u8],
+) -> DecodedImage {
+    let base_nc: u64 = if base_name == "DeviceGray" { 1 }
+        else if base_name == "DeviceCMYK" { 4 }
+        else { 3 }
+    let out = Vec.with_capacity<u8>(width * height * 3)
+    let bits_per_row = width * bpc
+    let row_bytes = (bits_per_row + 7) / 8
+    let mask = (1 << bpc) - 1
+    let y: u64 = 0
+    while y < height {
+        let row_off = y * row_bytes
+        let x: u64 = 0
+        while x < width {
+            let bit_pos = x * bpc
+            let byte_idx = row_off + bit_pos / 8
+            let shift = 8 - bpc - (bit_pos % 8)
+            let idx: u64 = if byte_idx < raw.len() {
+                ((raw[byte_idx].to_u64() >> shift) & mask)
+            } else {
+                0
+            }
+            if idx > hival { idx = hival }
+            let loff = idx * base_nc
+            if base_nc == 1 && loff < lookup.len() {
+                let g = lookup[loff]
+                out.push(g); out.push(g); out.push(g)
+            } else if base_nc == 4 && loff + 3 < lookup.len() {
+                let c = cmyk_to_rgb(
+                    lookup[loff].to_f64() / 255.0,
+                    lookup[loff + 1].to_f64() / 255.0,
+                    lookup[loff + 2].to_f64() / 255.0,
+                    lookup[loff + 3].to_f64() / 255.0,
+                )
+                out.push((c.r * 255.0 + 0.5).to_u8())
+                out.push((c.g * 255.0 + 0.5).to_u8())
+                out.push((c.b * 255.0 + 0.5).to_u8())
+            } else if loff + 2 < lookup.len() {
+                out.push(lookup[loff])
+                out.push(lookup[loff + 1])
+                out.push(lookup[loff + 2])
+            } else {
+                out.push(0); out.push(0); out.push(0)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    DecodedImage { width: width, height: height, data: ImgData.Rgb8(out) }
+}
