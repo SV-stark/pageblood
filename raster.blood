@@ -555,6 +555,111 @@ fn approx_sqrt(x: f64) -> f64 {
     g
 }
 
+// Subdivide polyline segments into on-dash sub-segments when dash_on > 0.
+pub fn dash_segments(segs: [Seg], dash_on: f64, dash_off: f64, phase: f64) -> Vec<Seg> {
+    if dash_on <= 0.001 { return segs.to_vec() }
+    let period = dash_on + if dash_off > 0.0 { dash_off } else { dash_on }
+    let out: Vec<Seg> = []
+    let p = phase
+    while p < 0.0 { p = p + period }
+    while p >= period { p = p - period }
+    let i: u64 = 0
+    while i < segs.len() {
+        let s = segs[i]
+        let dx = s.x1 - s.x0
+        let dy = s.y1 - s.y0
+        let seg_len = approx_sqrt(dx * dx + dy * dy)
+        if seg_len <= 0.0001 { i = i + 1; continue }
+        let dist: f64 = 0.0
+        while dist < seg_len {
+            let in_on = p < dash_on
+            let rem_pat = if in_on { dash_on - p } else { period - p }
+            let step = if rem_pat < (seg_len - dist) { rem_pat } else { seg_len - dist }
+            if step <= 0.0001 { break }
+            if in_on {
+                let t0 = dist / seg_len
+                let t1 = (dist + step) / seg_len
+                out.push(Seg {
+                    x0: s.x0 + dx * t0,
+                    y0: s.y0 + dy * t0,
+                    x1: s.x0 + dx * t1,
+                    y1: s.y0 + dy * t1,
+                })
+            }
+            dist = dist + step
+            p = p + step
+            if p >= period - 0.0001 { p = 0.0 }
+        }
+        i = i + 1
+    }
+    out
+}
+
+// Even-odd point-in-polygon check for non-rectangular clipping paths.
+pub fn point_in_poly_even_odd(segs: [Seg], px: f64, py: f64) -> bool {
+    let inside = false
+    let i: u64 = 0
+    while i < segs.len() {
+        let s = segs[i]
+        let y_cond = (s.y0 > py) != (s.y1 > py)
+        if y_cond {
+            let dy = s.y1 - s.y0
+            if dy != 0.0 {
+                let x_int = s.x0 + (py - s.y0) * (s.x1 - s.x0) / dy
+                if px < x_int { inside = !inside }
+            }
+        }
+        i = i + 1
+    }
+    inside
+}
+
+// Composite an offscreen src pixmap over dst modulated by a grayscale/luminosity soft mask.
+pub fn apply_smask_alpha(mut dst: Pixmap, src: Pixmap, mask: Pixmap, use_luminosity: bool) {
+    let w = if dst.width < src.width { dst.width } else { src.width }
+    let h = if dst.height < src.height { dst.height } else { src.height }
+    if mask.width < w { w = mask.width }
+    if mask.height < h { h = mask.height }
+    let dch = dst.channels
+    let sch = src.channels
+    let mch = mask.channels
+    let y: u64 = 0
+    while y < h {
+        let x: u64 = 0
+        while x < w {
+            let p = y * dst.width + x
+            let mp = (y * mask.width + x) * mch
+            let a: f64 = if use_luminosity {
+                let mr = mask.rgb[mp].to_f64() / 255.0
+                let mg = mask.rgb[mp + 1].to_f64() / 255.0
+                let mb = mask.rgb[mp + 2].to_f64() / 255.0
+                clamp01(0.3 * mr + 0.59 * mg + 0.11 * mb)
+            } else if mch == 4 {
+                mask.rgb[mp + 3].to_f64() / 255.0
+            } else {
+                mask.rgb[mp].to_f64() / 255.0
+            }
+            if a > 0.001 {
+                let inv = 1.0 - a
+                let sp = (y * src.width + x) * sch
+                let dp = p * dch
+                let dr = dst.rgb[dp].to_f64()
+                let dg = dst.rgb[dp + 1].to_f64()
+                let db = dst.rgb[dp + 2].to_f64()
+                let sr = src.rgb[sp].to_f64()
+                let sg = src.rgb[sp + 1].to_f64()
+                let sb = src.rgb[sp + 2].to_f64()
+                dst.rgb[dp] = (sr * a + dr * inv + 0.5).to_u8()
+                dst.rgb[dp + 1] = (sg * a + dg * inv + 0.5).to_u8()
+                dst.rgb[dp + 2] = (sb * a + db * inv + 0.5).to_u8()
+                if dch == 4 { dst.rgb[dp + 3] = 255 }
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
 fn stroke_segments_aa(mut pm: Pixmap, segs: [Seg], width_px: f64, col: Color, alpha: f64, clip: ClipRect) {
     if segs.len() == 0 || alpha <= 0.0 { return () }
     let hw = if width_px < 0.5 { 0.25 } else { width_px * 0.5 }
@@ -613,6 +718,7 @@ pub struct GsEntry {
     pub ca: Option<f64>,
     pub ca_stroke: Option<f64>,
     pub blend_mode: Option<BlendMode>,
+    pub smask_ref: Option<PdfObj>,
 }
 
 pub struct XObjEntry {
@@ -708,11 +814,21 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                     Option.Some(bn) => Option.Some(parse_blend_mode(bn)),
                                                     Option.None => Option.None,
                                                 }
+                                                let sm_opt: Option<PdfObj> = match dict_get(gdef, "SMask") {
+                                                    Option.Some(sm) => {
+                                                        match resolve(doc, sm.clone())? {
+                                                            PdfObj.Dict(_) => Option.Some(sm.to_owned()),
+                                                            _ => Option.None,
+                                                        }
+                                                    },
+                                                    Option.None => Option.None,
+                                                }
                                                 gs_list.push(GsEntry {
                                                     name: gd[gi].key.clone(),
                                                     ca: dict_get_real(gdef, "ca"),
                                                     ca_stroke: dict_get_real(gdef, "CA"),
                                                     blend_mode: bm_opt,
+                                                    smask_ref: sm_opt,
                                                 })
                                             },
                                             _ => (),
@@ -1529,7 +1645,12 @@ fn execute_content_stream(
         } else if nm == "S" || nm == "s" {
             let m = mat_mul(gs.ctm, viewport)
             let sx = approx_sqrt(m.a * m.a + m.b * m.b)
-            stroke_segments_aa(mut pm, path, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
+            if gs.dash_on > 0.001 {
+                let dsegs = dash_segments(path, gs.dash_on * sx, gs.dash_off * sx, gs.dash_phase * sx)
+                stroke_segments_aa(mut pm, dsegs, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
+            } else {
+                stroke_segments_aa(mut pm, path, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
+            }
             if pending_clip {
                 match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
                 pending_clip = false

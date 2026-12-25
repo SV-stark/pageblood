@@ -1,0 +1,307 @@
+namespace pageblood
+
+// Pure-Blood CFF (Compact Font Format / FontFile3) parser and Type 2 charstring interpreter.
+// Supports CFF Header, Name/TopDict/String/GlobalSubr INDEXes, CharStrings INDEX,
+// and Type 2 drawing operators (rmoveto, hmoveto, vmoveto, rlineto, hlineto, vlineto,
+// rrcurveto, endchar).
+
+pub struct CffIndex {
+    pub count: u64,
+    pub off_size: u64,
+    pub data_start: u64,
+    pub offsets: Vec<u64>,
+    pub end_pos: u64,
+}
+
+fn cff_read_offset(d: [u8], pos: u64, size: u64) -> u64 {
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < size && pos + i < d.len() {
+        v = (v << 8) | d[pos + i].to_u64()
+        i = i + 1
+    }
+    v
+}
+
+pub fn parse_cff_index(d: [u8], pos: u64) -> Option<CffIndex> {
+    if pos + 2 > d.len() { return Option.None }
+    let count = (d[pos].to_u64() << 8) | d[pos + 1].to_u64()
+    if count == 0 {
+        return Option.Some(CffIndex {
+            count: 0,
+            off_size: 0,
+            data_start: pos + 2,
+            offsets: [],
+            end_pos: pos + 2,
+        })
+    }
+    if pos + 3 > d.len() { return Option.None }
+    let off_size = d[pos + 2].to_u64()
+    if off_size < 1 || off_size > 4 { return Option.None }
+    let offs_start = pos + 3
+    let offs_bytes = (count + 1) * off_size
+    if offs_start + offs_bytes > d.len() { return Option.None }
+    let offsets: Vec<u64> = Vec.with_capacity<u64>(count + 1)
+    let i: u64 = 0
+    while i <= count {
+        offsets.push(cff_read_offset(d, offs_start + i * off_size, off_size))
+        i = i + 1
+    }
+    let data_start = offs_start + offs_bytes - 1
+    let last_off = offsets[count]
+    let end_pos = data_start + last_off
+    if end_pos > d.len() { end_pos = d.len() }
+    Option.Some(CffIndex {
+        count: count,
+        off_size: off_size,
+        data_start: data_start,
+        offsets: offsets,
+        end_pos: end_pos,
+    })
+}
+
+pub fn cff_index_item(idx: CffIndex, i: u64) -> Option<(u64, u64)> {
+    if i >= idx.count || i + 1 >= idx.offsets.len() { return Option.None }
+    let s = idx.data_start + idx.offsets[i]
+    let e = idx.data_start + idx.offsets[i + 1]
+    if e < s { return Option.None }
+    Option.Some((s, e))
+}
+
+fn cff_push_cubic(
+    mut segs: Vec<(f64, f64, f64, f64)>,
+    x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64,
+) {
+    let px = x0
+    let py = y0
+    let step: u64 = 1
+    while step <= 6 {
+        let t = step.to_f64() / 6.0
+        let u = 1.0 - t
+        let bx = u*u*u*x0 + 3.0*u*u*t*x1 + 3.0*u*t*t*x2 + t*t*t*x3
+        let by = u*u*u*y0 + 3.0*u*u*t*y1 + 3.0*u*t*t*y2 + t*t*t*y3
+        segs.push((px, py, bx, by))
+        px = bx
+        py = by
+        step = step + 1
+    }
+}
+
+// Decode a Type 2 charstring slice into unit-em polyline segments (scale 1/1000).
+pub fn decode_type2_charstring(cs: [u8]) -> Vec<(f64, f64, f64, f64)> {
+    let segs: Vec<(f64, f64, f64, f64)> = []
+    let stack: Vec<f64> = []
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    let have_path = false
+    let n_stems: u64 = 0
+    let scale: f64 = 0.001
+    let p: u64 = 0
+    let n = cs.len()
+    while p < n {
+        let b0 = cs[p].to_u64()
+        p = p + 1
+        if b0 >= 32 && b0 <= 246 {
+            stack.push((b0.to_i64() - 139).to_f64())
+        } else if b0 >= 247 && b0 <= 250 {
+            if p >= n { break }
+            let b1 = cs[p].to_u64()
+            p = p + 1
+            stack.push((((b0 - 247) * 256 + b1).to_i64() + 108).to_f64())
+        } else if b0 >= 251 && b0 <= 254 {
+            if p >= n { break }
+            let b1 = cs[p].to_u64()
+            p = p + 1
+            stack.push((-((b0 - 251) * 256 + b1).to_i64() - 108).to_f64())
+        } else if b0 == 28 {
+            if p + 1 >= n { break }
+            let raw = (cs[p].to_u64() << 8) | cs[p + 1].to_u64()
+            p = p + 2
+            let val = if raw >= 32768 { raw.to_i64() - 65536 } else { raw.to_i64() }
+            stack.push(val.to_f64())
+        } else if b0 == 255 {
+            if p + 3 >= n { break }
+            let raw = (cs[p].to_u64() << 24) | (cs[p + 1].to_u64() << 16) | (cs[p + 2].to_u64() << 8) | cs[p + 3].to_u64()
+            p = p + 4
+            let val = if raw >= 0x8000_0000 { raw.to_i64() - 0x1_0000_0000 } else { raw.to_i64() }
+            stack.push(val.to_f64() / 65536.0)
+        } else if b0 == 1 || b0 == 3 || b0 == 18 || b0 == 23 {
+            // hstem / vstem / hstemhm / vstemhm
+            n_stems = n_stems + stack.len() / 2
+            stack.clear()
+        } else if b0 == 19 || b0 == 20 {
+            // hintmask / cntrmask
+            n_stems = n_stems + stack.len() / 2
+            stack.clear()
+            let mask_bytes = (n_stems + 7) / 8
+            p = p + mask_bytes
+        } else if b0 == 14 {
+            // endchar
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+            }
+            break
+        } else if b0 == 21 {
+            // rmoveto
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+            }
+            let base: u64 = if stack.len() % 2 == 1 { 1 } else { 0 }
+            if base + 1 < stack.len() {
+                x = x + stack[base]
+                y = y + stack[base + 1]
+                sx = x
+                sy = y
+                have_path = true
+            }
+            stack.clear()
+        } else if b0 == 22 {
+            // hmoveto
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+            }
+            let base: u64 = if stack.len() > 1 { 1 } else { 0 }
+            if base < stack.len() {
+                x = x + stack[base]
+                sx = x
+                sy = y
+                have_path = true
+            }
+            stack.clear()
+        } else if b0 == 4 {
+            // vmoveto
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+            }
+            let base: u64 = if stack.len() > 1 { 1 } else { 0 }
+            if base < stack.len() {
+                y = y + stack[base]
+                sx = x
+                sy = y
+                have_path = true
+            }
+            stack.clear()
+        } else if b0 == 5 {
+            // rlineto
+            let i: u64 = 0
+            while i + 1 < stack.len() {
+                let nx = x + stack[i]
+                let ny = y + stack[i + 1]
+                segs.push((x * scale, y * scale, nx * scale, ny * scale))
+                x = nx
+                y = ny
+                i = i + 2
+            }
+            stack.clear()
+        } else if b0 == 6 {
+            // hlineto
+            let i: u64 = 0
+            let horiz = true
+            while i < stack.len() {
+                let nx = if horiz { x + stack[i] } else { x }
+                let ny = if horiz { y } else { y + stack[i] }
+                segs.push((x * scale, y * scale, nx * scale, ny * scale))
+                x = nx
+                y = ny
+                horiz = !horiz
+                i = i + 1
+            }
+            stack.clear()
+        } else if b0 == 7 {
+            // vlineto
+            let i: u64 = 0
+            let horiz = false
+            while i < stack.len() {
+                let nx = if horiz { x + stack[i] } else { x }
+                let ny = if horiz { y } else { y + stack[i] }
+                segs.push((x * scale, y * scale, nx * scale, ny * scale))
+                x = nx
+                y = ny
+                horiz = !horiz
+                i = i + 1
+            }
+            stack.clear()
+        } else if b0 == 8 {
+            // rrcurveto
+            let i: u64 = 0
+            while i + 5 < stack.len() {
+                let x1 = x + stack[i]
+                let y1 = y + stack[i + 1]
+                let x2 = x1 + stack[i + 2]
+                let y2 = y1 + stack[i + 3]
+                let x3 = x2 + stack[i + 4]
+                let y3 = y2 + stack[i + 5]
+                cff_push_cubic(mut segs, x * scale, y * scale, x1 * scale, y1 * scale, x2 * scale, y2 * scale, x3 * scale, y3 * scale)
+                x = x3
+                y = y3
+                i = i + 6
+            }
+            stack.clear()
+        } else if b0 == 12 {
+            // Two-byte escape operator: skip opcode
+            if p < n { p = p + 1 }
+            stack.clear()
+        } else {
+            stack.clear()
+        }
+    }
+    segs
+}
+
+// Parse a CFF font binary and locate its TopDict CharStrings offset (dict op 17).
+pub fn cff_find_charstrings_offset(d: [u8]) -> Option<u64> {
+    if d.len() < 4 { return Option.None }
+    let hdr_size = d[2].to_u64()
+    let name_idx = parse_cff_index(d, hdr_size)?
+    let top_idx = parse_cff_index(d, name_idx.end_pos)?
+    let (ts, te) = cff_index_item(top_idx, 0)?
+    let stack: Vec<i64> = []
+    let p = ts
+    while p < te {
+        let b0 = d[p].to_u64()
+        p = p + 1
+        if b0 >= 32 && b0 <= 246 {
+            stack.push(b0.to_i64() - 139)
+        } else if b0 >= 247 && b0 <= 250 {
+            if p >= te { break }
+            let b1 = d[p].to_u64()
+            p = p + 1
+            stack.push(((b0 - 247) * 256 + b1).to_i64() + 108)
+        } else if b0 >= 251 && b0 <= 254 {
+            if p >= te { break }
+            let b1 = d[p].to_u64()
+            p = p + 1
+            stack.push(-((b0 - 251) * 256 + b1).to_i64() - 108)
+        } else if b0 == 28 {
+            if p + 1 >= te { break }
+            let raw = (d[p].to_u64() << 8) | d[p + 1].to_u64()
+            p = p + 2
+            stack.push(if raw >= 32768 { raw.to_i64() - 65536 } else { raw.to_i64() })
+        } else if b0 == 29 {
+            if p + 3 >= te { break }
+            let raw = (d[p].to_u64() << 24) | (d[p + 1].to_u64() << 16) | (d[p + 2].to_u64() << 8) | d[p + 3].to_u64()
+            p = p + 4
+            stack.push(if raw >= 0x8000_0000 { raw.to_i64() - 0x1_0000_0000 } else { raw.to_i64() })
+        } else if b0 == 30 {
+            // BCD real: skip nibbles until 0xF terminator
+            while p < te {
+                let nb = d[p].to_u64()
+                p = p + 1
+                if (nb & 0x0F) == 0x0F || ((nb >> 4) & 0x0F) == 0x0F { break }
+            }
+        } else if b0 == 17 {
+            if stack.len() > 0 {
+                return Option.Some(stack[stack.len() - 1].to_u64())
+            }
+            stack.clear()
+        } else if b0 == 12 {
+            if p < te { p = p + 1 }
+            stack.clear()
+        } else {
+            stack.clear()
+        }
+    }
+    Option.None
+}

@@ -218,6 +218,45 @@ pub struct TextSpan {
     pub font_size: f64,
 }
 
+fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 { out.push_byte(b + 32) } else { out.push_byte(b) }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn search_page_text(doc: PdfDoc, page_index: u64, query: str) -> Vec<TextSpan> fails { PdfError } {
+    let matches: Vec<TextSpan> = []
+    if query.len() == 0 { return matches }
+    let q_low = ascii_lower(query)
+    let spans = extract_page_text_spans(doc, page_index)?
+    let i: u64 = 0
+    while i < spans.len() {
+        let sp = spans[i]
+        if ascii_lower(sp.text).contains(q_low) {
+            matches.push(sp.clone())
+        }
+        i = i + 1
+    }
+    matches
+}
+
+pub fn hit_test_text_spans(spans: [TextSpan], x: f64, y: f64) -> Option<u64> {
+    let i: u64 = 0
+    while i < spans.len() {
+        let sp = spans[i]
+        if x >= sp.x && x <= sp.x + sp.width && y >= sp.y && y <= sp.y + sp.height {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
 pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fails { PdfError } {
     let spans: Vec<TextSpan> = []
     let pages = get_page_refs(doc)?

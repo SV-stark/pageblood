@@ -1,0 +1,40 @@
+namespace pageblood_web
+
+@export("pb_page_count")
+pub fn pb_page_count(pdf_bytes: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    let r: i32 = try {
+        let doc = pageblood.load_pdf(move raw)?
+        let pages = pageblood.get_page_refs(doc)?
+        pages.len().to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+    r
+}
+
+@export("pb_render_page_into")
+pub fn pb_render_page_into(pdf_bytes: [u8], page_index: u32, dpi: f64, mut out_rgba: [u8], mut out_dims: [u32]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    let r: i32 = try {
+        let doc = pageblood.load_pdf(move raw)?
+        let pm = pageblood.render_page_to_rgba(doc, page_index.to_u64(), dpi)?
+        if out_dims.len() >= 2 {
+            out_dims[0] = pm.width.to_u32()
+            out_dims[1] = pm.height.to_u32()
+        }
+        let n = pm.rgb.len()
+        if out_rgba.len() < n {
+            return -(n.to_i32())
+        }
+        let i: u64 = 0
+        while i < n {
+            out_rgba[i] = pm.rgb[i]
+            i = i + 1
+        }
+        n.to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+    r
+}

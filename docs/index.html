@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>pageblood — Browser PDF Viewer (Pure Blood / WASM)</title>
+  <style>
+    :root { color-scheme: dark light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      background: #121216; color: #ececf1; display: flex; flex-direction: column; min-height: 100vh;
+    }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+      padding: 10px 16px; background: #1c1c22; border-bottom: 1px solid #2e2e38;
+      position: sticky; top: 0; z-index: 10;
+    }
+    .brand { font-weight: 700; margin-right: 6px; letter-spacing: -0.02em; }
+    .brand span { color: #ff5c5c; }
+    button, label.btn {
+      background: #2b2b35; color: #ececf1; border: 1px solid #3c3c48; border-radius: 6px;
+      padding: 6px 12px; font-size: 13px; cursor: pointer;
+    }
+    button:hover:not(:disabled), label.btn:hover { background: #383846; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    input[type="file"] { display: none; }
+    #status { font-size: 13px; color: #a7a7b6; margin-left: auto; }
+    main {
+      flex: 1; display: flex; flex-direction: column; align-items: center;
+      padding: 20px; overflow: auto; gap: 12px;
+    }
+    #drop {
+      border: 2px dashed #3c3c48; border-radius: 12px; padding: 48px 32px;
+      text-align: center; color: #a7a7b6; max-width: 520px; margin-top: 40px;
+    }
+    #drop.over { border-color: #ff5c5c; color: #ececf1; }
+    canvas {
+      background: #fff; border-radius: 4px; box-shadow: 0 10px 32px rgba(0,0,0,0.45);
+      max-width: 100%; height: auto; display: none;
+    }
+    .privacy { font-size: 12px; color: #7e7e8f; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">page<span>blood</span></div>
+    <label class="btn" for="file-input">Open PDF</label>
+    <input id="file-input" type="file" accept="application/pdf,.pdf" />
+    <button id="prev" disabled>Prev</button>
+    <button id="next" disabled>Next</button>
+    <button id="zout" disabled>−</button>
+    <button id="zin" disabled>+</button>
+    <span id="status">Loading pageblood.wasm…</span>
+  </header>
+
+  <main>
+    <div id="drop">
+      <strong>Drop a PDF here</strong> or click <em>Open PDF</em>.<br />
+      <div class="privacy">100% client-side WebAssembly — files never leave your browser.</div>
+    </div>
+    <canvas id="canvas"></canvas>
+  </main>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const fileInput = document.getElementById('file-input');
+    const dropEl = document.getElementById('drop');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const prevBtn = document.getElementById('prev');
+    const nextBtn = document.getElementById('next');
+    const zoutBtn = document.getElementById('zout');
+    const zinBtn = document.getElementById('zin');
+
+    let wasm = null;
+    let pdfBytes = null;
+    let pageCount = 0;
+    let curPage = 0;
+    let dpi = 120;
+
+    function setStatus(s) { statusEl.textContent = s; }
+
+    function updateButtons() {
+      prevBtn.disabled = !pdfBytes || curPage <= 0;
+      nextBtn.disabled = !pdfBytes || curPage + 1 >= pageCount;
+      zoutBtn.disabled = !pdfBytes || dpi <= 72;
+      zinBtn.disabled = !pdfBytes || dpi >= 240;
+    }
+
+    function withWasmBytes(bytes, fn) {
+      const e = wasm.exports;
+      const ptr = e.blood_alloc(bytes.length, 16) >>> 0;
+      if (!ptr) throw new Error('WASM OOM allocating input buffer');
+      try {
+        new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes);
+        return fn(ptr, bytes.length);
+      } finally {
+        e.blood_free(ptr, bytes.length);
+      }
+    }
+
+    function renderCurrent() {
+      if (!wasm || !pdfBytes) return;
+      const e = wasm.exports;
+      const t0 = performance.now();
+      setStatus(`Rendering page ${curPage + 1}/${pageCount}…`);
+      try {
+        withWasmBytes(pdfBytes, (pdfPtr, pdfLen) => {
+          const dimsPtr = e.blood_alloc(8, 4) >>> 0;
+          let cap = Math.max(4 * 1024 * 1024, Math.ceil((dpi / 72) * (dpi / 72) * 800 * 1100 * 4));
+          let outPtr = e.blood_alloc(cap, 16) >>> 0;
+          try {
+            let n = e.pb_render_page_into(pdfPtr, pdfLen, curPage, dpi, outPtr, cap, dimsPtr, 2);
+            if (n < -1) {
+              e.blood_free(outPtr, cap);
+              cap = -n;
+              outPtr = e.blood_alloc(cap, 16) >>> 0;
+              n = e.pb_render_page_into(pdfPtr, pdfLen, curPage, dpi, outPtr, cap, dimsPtr, 2);
+            }
+            if (n <= 0) {
+              setStatus(`Render failed (code ${n})`);
+              return;
+            }
+            const dims = new Uint32Array(e.memory.buffer, dimsPtr, 2);
+            const w = dims[0], h = dims[1];
+            const rgba = new Uint8ClampedArray(e.memory.buffer, outPtr, w * h * 4).slice();
+            canvas.width = w;
+            canvas.height = h;
+            canvas.style.display = 'block';
+            dropEl.style.display = 'none';
+            ctx.putImageData(new ImageData(rgba, w, h), 0, 0);
+            const ms = Math.round(performance.now() - t0);
+            setStatus(`Page ${curPage + 1}/${pageCount} · ${dpi} DPI · ${w}×${h} · ${ms} ms`);
+          } finally {
+            e.blood_free(outPtr, cap);
+            e.blood_free(dimsPtr, 8);
+          }
+        });
+      } catch (err) {
+        setStatus(`Error: ${err.message}`);
+      }
+      updateButtons();
+    }
+
+    async function loadFile(file) {
+      if (!wasm) return;
+      pdfBytes = new Uint8Array(await file.arrayBuffer());
+      pageCount = withWasmBytes(pdfBytes, (ptr, len) => wasm.exports.pb_page_count(ptr, len));
+      if (pageCount <= 0) {
+        setStatus(`Could not parse PDF (code ${pageCount})`);
+        pdfBytes = null;
+        updateButtons();
+        return;
+      }
+      curPage = 0;
+      renderCurrent();
+    }
+
+    fileInput.addEventListener('change', (ev) => {
+      if (ev.target.files[0]) loadFile(ev.target.files[0]);
+    });
+    ['dragover', 'dragenter'].forEach(evt => dropEl.addEventListener(evt, e => {
+      e.preventDefault(); dropEl.classList.add('over');
+    }));
+    ['dragleave', 'drop'].forEach(evt => dropEl.addEventListener(evt, e => {
+      e.preventDefault(); dropEl.classList.remove('over');
+    }));
+    dropEl.addEventListener('drop', (e) => {
+      const f = e.dataTransfer?.files?.[0];
+      if (f) loadFile(f);
+    });
+    prevBtn.addEventListener('click', () => { if (curPage > 0) { curPage--; renderCurrent(); } });
+    nextBtn.addEventListener('click', () => { if (curPage + 1 < pageCount) { curPage++; renderCurrent(); } });
+    zoutBtn.addEventListener('click', () => { if (dpi > 72) { dpi -= 24; renderCurrent(); } });
+    zinBtn.addEventListener('click', () => { if (dpi < 240) { dpi += 24; renderCurrent(); } });
+
+    (async () => {
+      try {
+        const res = await fetch('./pageblood.wasm');
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching pageblood.wasm`);
+        const { instance } = await WebAssembly.instantiateStreaming(res, {});
+        wasm = instance;
+        if (typeof wasm.exports.__wasm_call_ctors === 'function') wasm.exports.__wasm_call_ctors();
+        setStatus('Ready — open a PDF');
+      } catch (err) {
+        setStatus(`WASM load error: ${err.message}`);
+      }
+    })();
+  </script>
+</body>
+</html>
