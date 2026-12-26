@@ -25,11 +25,11 @@ pub struct DisplayList {
     pub cmds: Vec<DrawCmd>,
 }
 
-pub fn dl_new(width_pt: f64, height_pt: f64) -> DisplayList {
+fn dl_new(width_pt: f64, height_pt: f64) -> DisplayList {
     DisplayList { width_pt: width_pt, height_pt: height_pt, cmds: [] }
 }
 
-pub fn dl_push_fill_rect(
+fn dl_push_fill_rect(
     mut dl: DisplayList,
     x0: f64, y0: f64, x1: f64, y1: f64,
     col: Color, alpha: f64, mode: BlendMode, clip: ClipRect,
@@ -71,12 +71,12 @@ pub fn dl_push_stroke_path(
     })
 }
 
-pub fn bbox_overlaps(a: ClipRect, b: ClipRect) -> bool {
+fn bbox_overlaps(a: ClipRect, b: ClipRect) -> bool {
     a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0
 }
 
 // Replay only commands intersecting tile_clip (early bbox culling).
-pub fn replay_display_list(dl: DisplayList, mut pm: Pixmap, tile_clip: ClipRect) -> u64 {
+fn replay_display_list(dl: DisplayList, mut pm: Pixmap, tile_clip: ClipRect) -> u64 {
     let drawn: u64 = 0
     let i: u64 = 0
     while i < dl.cmds.len() {

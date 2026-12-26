@@ -320,7 +320,7 @@ pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {
     }
 }
 
-pub fn tint_transform_linear(tint: f64, c0: Color, c1: Color) -> Color {
+fn tint_transform_linear(tint: f64, c0: Color, c1: Color) -> Color {
     let t = clamp01(tint)
     let inv = 1.0 - t
     Color {

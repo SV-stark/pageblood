@@ -3,6 +3,7 @@ namespace pageblood
 // JBIG2Decode (ISO/IEC 14492 / ITU-T T.88) segment parser + MMR generic region bridge,
 // and JPXDecode (JPEG 2000 / JP2) box & codestream header parser.
 
+@derive(Copy)
 pub struct Jbig2Segment {
     pub number: u32,
     pub seg_type: u8,
@@ -85,9 +86,28 @@ pub fn parse_jbig2_segments(data: [u8]) -> Vec<Jbig2Segment> {
 pub fn decode_jbig2_image(input: [u8], globals: [u8], width: u64, height: u64) -> Option<DecodedImage> {
     let _gsegs = if globals.len() > 0 { parse_jbig2_segments(globals) } else { [] }
     let segs = parse_jbig2_segments(input)
+    let syms: Vec<Jbig2Symbol> = []
     let i: u64 = 0
     while i < segs.len() {
         let s = segs[i]
+        // Symbol dictionary (seg_type == 0)
+        if s.seg_type == 0 && s.data_start < input.len() && width > 0 && height > 0 {
+            let payload = input[s.data_start..input.len()]
+            let ws: Vec<u64> = [width]
+            let hs: Vec<u64> = [height]
+            syms = decode_jbig2_symbol_dict(payload, ws, hs, 0)
+        }
+        // Immediate generic refinement region (40 = lossless, 42 = immediate)
+        if (s.seg_type == 40 || s.seg_type == 42) && s.data_start < input.len() && syms.len() > 0 {
+            let payload = input[s.data_start..input.len()]
+            let refined = decode_jbig2_refinement_region(payload, width, height, syms[0], 0, 0, 0)
+            let stride = (width + 7) / 8
+            let dst: Vec<u8> = Vec.with_capacity<u8>(stride * height)
+            let di: u64 = 0
+            while di < stride * height { dst.push(0); di = di + 1 }
+            jbig2_blit_symbol(mut dst, width, height, refined, 0, 0, 0)
+            return Option.Some(DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(dst) })
+        }
         // Immediate generic region (38 = lossless, 39 = immediate)
         if (s.seg_type == 38 || s.seg_type == 39) && s.data_start + 18 <= input.len() {
             let off = s.data_start
@@ -125,6 +145,7 @@ pub fn decode_jbig2_image(input: [u8], globals: [u8], width: u64, height: u64) -
     Option.None
 }
 
+@derive(Copy)
 pub struct JpxHeader {
     pub width: u64,
     pub height: u64,
@@ -132,7 +153,7 @@ pub struct JpxHeader {
     pub bpc: u64,
 }
 
-pub fn parse_jpx_header(data: [u8]) -> Option<JpxHeader> {
+fn parse_jpx_header(data: [u8]) -> Option<JpxHeader> {
     if data.len() < 12 { return Option.None }
     // Raw JPEG 2000 codestream: SOC (0xFF4F) + SIZ (0xFF51)
     if data[0] == 0xFF && data[1] == 0x4F && data[2] == 0xFF && data[3] == 0x51 && data.len() >= 42 {
@@ -353,8 +374,12 @@ pub fn decode_jpx_image(input: [u8]) -> Option<DecodedImage> {
     let bh = if h < info.cb_h { h } else { info.cb_h }
     let bitplanes = if info.bpc > 0 && info.bpc <= 12 { info.bpc } else { 8 }
 
-    // 1. EBCOT Tier-1 MQ bitplane decode on the primary code-block.
-    let cb_coeffs = jpx_ebcot_decode_block(payload, bw, bh, bitplanes)
+    // 1. EBCOT Tier-1 / Tier-2 MQ bitplane decode.
+    let cb_coeffs = if w > info.cb_w || h > info.cb_h {
+        jpx_decode_tile_blocks(payload, bw, bh, bw, bh, bitplanes)
+    } else {
+        jpx_ebcot_decode_block(payload, bw, bh, bitplanes)
+    }
 
     // 2. Inverse DWT (5-3 reversible integer or CDF 9/7 irreversible float).
     let recon_i64: Vec<i64> = Vec.with_capacity<i64>(bw * bh)
@@ -480,7 +505,7 @@ fn mq_byte_in(mut mq: MqDecoder) {
     }
 }
 
-pub fn mq_decode_bit(mut mq: MqDecoder, state: u64, mps: u8) -> u8 {
+fn mq_decode_bit(mut mq: MqDecoder, state: u64, mps: u8) -> u8 {
     let qe = mq_qe(state)
     mq.a = mq.a - qe
     let d: u8 = if (mq.c >> 16) < qe {
@@ -529,6 +554,7 @@ pub fn jpx_idwt_53_1d(mut s: Vec<i64>) {
 }
 
 // Full ITU-T T.88 / ISO/IEC 14492 Annex E stateful MQ arithmetic decoder.
+@derive(Copy)
 pub struct MqContext {
     pub state: u8,
     pub mps: u8,
@@ -946,5 +972,307 @@ pub fn jpx_idwt_53_2d(mut data: Vec<i64>, width: u64, height: u64) {
         ry = 0
         while ry < height { data[ry * width + x] = col[ry]; ry = ry + 1 }
         x = x + 1
+    }
+}
+
+// ============================================================
+// JPEG 2000 Tier-2 Bitstream Reader, Tag Trees & Multi-Block Decode
+// ============================================================
+
+pub struct JpxBitReader {
+    pub data: Vec<u8>,
+    pub pos: u64,
+    pub bit_pos: u8,
+    pub skip_next_msb: bool,
+}
+
+fn jpx_br_new(data: [u8]) -> JpxBitReader {
+    JpxBitReader { data: data.to_vec(), pos: 0, bit_pos: 0, skip_next_msb: false }
+}
+
+fn jpx_br_read_bit(mut br: JpxBitReader) -> u8 {
+    if br.pos >= br.data.len() { return 0 }
+    if br.bit_pos == 0 && br.skip_next_msb {
+        br.skip_next_msb = false
+        br.bit_pos = 1
+    }
+    let b = br.data[br.pos]
+    let shift: u8 = 7u8 - br.bit_pos
+    let bit = (b >> shift) & 1
+    br.bit_pos = br.bit_pos + 1
+    if br.bit_pos >= 8 {
+        br.bit_pos = 0
+        if b == 0xFF { br.skip_next_msb = true }
+        br.pos = br.pos + 1
+    }
+    bit
+}
+
+// ITU-T T.800 Annex B.10.2 Tag Tree for code-block inclusion & zero-bitplanes.
+pub struct JpxTagTree {
+    pub w: u64,
+    pub h: u64,
+    pub levels: u64,
+    pub level_offsets: Vec<u64>,
+    pub level_widths: Vec<u64>,
+    pub vals: Vec<i64>,
+    pub states: Vec<u8>,
+}
+
+fn tag_tree_new(width: u64, height: u64) -> JpxTagTree {
+    let offs: Vec<u64> = []
+    let widths: Vec<u64> = []
+    let total: u64 = 0
+    let lw = if width > 0 { width } else { 1 }
+    let lh = if height > 0 { height } else { 1 }
+    let levels: u64 = 0
+    while true {
+        offs.push(total)
+        widths.push(lw)
+        total = total + lw * lh
+        levels = levels + 1
+        if lw == 1 && lh == 1 { break }
+        lw = (lw + 1) / 2
+        lh = (lh + 1) / 2
+    }
+    let vals: Vec<i64> = Vec.with_capacity<i64>(total)
+    let states: Vec<u8> = Vec.with_capacity<u8>(total)
+    let i: u64 = 0
+    while i < total {
+        vals.push(0)
+        states.push(0)
+        i = i + 1
+    }
+    JpxTagTree {
+        w: width,
+        h: height,
+        levels: levels,
+        level_offsets: offs,
+        level_widths: widths,
+        vals: vals,
+        states: states,
+    }
+}
+
+fn tag_tree_decode(mut tt: JpxTagTree, mut br: JpxBitReader, x: u64, y: u64, threshold: i64) -> i64 {
+    if tt.levels == 0 { return 0 }
+    let coords_x: Vec<u64> = []
+    let coords_y: Vec<u64> = []
+    let cx = x
+    let cy = y
+    let l: u64 = 0
+    while l < tt.levels {
+        coords_x.push(cx)
+        coords_y.push(cy)
+        cx = cx / 2
+        cy = cy / 2
+        l = l + 1
+    }
+    let low: i64 = 0
+    let lv = tt.levels
+    while lv > 0 {
+        lv = lv - 1
+        let idx = tt.level_offsets[lv] + coords_y[lv] * tt.level_widths[lv] + coords_x[lv]
+        if tt.vals[idx] < low { tt.vals[idx] = low }
+        while tt.vals[idx] < threshold && tt.states[idx] == 0 {
+            if jpx_br_read_bit(mut br) != 0 {
+                tt.states[idx] = 1
+            } else {
+                tt.vals[idx] = tt.vals[idx] + 1
+            }
+        }
+        if tt.states[idx] == 0 {
+            return tt.vals[idx]
+        }
+        low = tt.vals[idx]
+    }
+    low
+}
+
+// Multi-code-block Tier-2 -> Tier-1 tile decoder using tag trees for inclusion & zero-bitplanes.
+fn jpx_decode_tile_blocks(
+    packet_data: [u8],
+    tile_w: u64,
+    tile_h: u64,
+    cb_w: u64,
+    cb_h: u64,
+    max_bitplanes: u64,
+) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity<i64>(tile_w * tile_h)
+    let oi: u64 = 0
+    while oi < tile_w * tile_h { out.push(0); oi = oi + 1 }
+    if tile_w == 0 || tile_h == 0 || cb_w == 0 || cb_h == 0 { return out }
+    let nx = (tile_w + cb_w - 1) / cb_w
+    let ny = (tile_h + cb_h - 1) / cb_h
+    let incl_tt = tag_tree_new(nx, ny)
+    let zbp_tt = tag_tree_new(nx, ny)
+    let br = jpx_br_new(packet_data)
+    let present = jpx_br_read_bit(mut br)
+    if present == 0 { return out }
+    let by: u64 = 0
+    while by < ny {
+        let bx: u64 = 0
+        while bx < nx {
+            let incl = tag_tree_decode(mut incl_tt, mut br, bx, by, 1)
+            let zbp = if incl <= 0 { tag_tree_decode(mut zbp_tt, mut br, bx, by, 32) } else { 0 }
+            let bp = if max_bitplanes > zbp.to_u64() { max_bitplanes - zbp.to_u64() } else { 1 }
+            let x0 = bx * cb_w
+            let y0 = by * cb_h
+            let bw = if x0 + cb_w <= tile_w { cb_w } else { tile_w - x0 }
+            let bh = if y0 + cb_h <= tile_h { cb_h } else { tile_h - y0 }
+            let slice_start = br.pos
+            let slice = if slice_start < packet_data.len() { packet_data[slice_start..packet_data.len()] } else { [] }
+            let cb_coeffs = jpx_ebcot_decode_block(slice, bw, bh, bp)
+            let ry: u64 = 0
+            while ry < bh {
+                let rx: u64 = 0
+                while rx < bw {
+                    out[(y0 + ry) * tile_w + (x0 + rx)] = cb_coeffs[ry * bw + rx]
+                    rx = rx + 1
+                }
+                ry = ry + 1
+            }
+            bx = bx + 1
+        }
+        by = by + 1
+    }
+    out
+}
+
+// ============================================================
+// JBIG2 Symbol Dictionary & Generic Refinement Region Decoder
+// ============================================================
+
+pub struct Jbig2Symbol {
+    pub width: u64,
+    pub height: u64,
+    pub stride: u64,
+    pub bitmap: Vec<u8>,
+}
+
+fn jb_refine_cx(
+    bmp: [u8], stride: u64, w: u64, h: u64,
+    ref_bmp: [u8], ref_stride: u64, ref_w: u64, ref_h: u64,
+    x: i64, y: i64, dx: i64, dy: i64, template: u8,
+) -> u64 {
+    let rx = x - dx
+    let ry = y - dy
+    if template == 0 {
+        // 13-pixel Refinement Template 0 (ISO/IEC 14492 §6.3.5.3)
+        let c = jb_get_pixel(bmp, stride, w, h, x - 1, y)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 1, y - 1) << 1)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x, y - 1) << 2)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 1, y - 1) << 3)
+        c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx + 1, ry + 1) << 4)
+        c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx, ry + 1) << 5)
+        c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx - 1, ry + 1) << 6)
+        c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx + 1, ry) << 7)
+        c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx, ry) << 8)
+        c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx - 1, ry) << 9)
+        c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx + 1, ry - 1) << 10)
+        c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx, ry - 1) << 11)
+        c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx - 1, ry - 1) << 12)
+        return c
+    }
+    // 10-pixel Refinement Template 1
+    let c = jb_get_pixel(bmp, stride, w, h, x - 1, y)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x + 1, y - 1) << 1)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x, y - 1) << 2)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x - 1, y - 1) << 3)
+    c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx + 1, ry + 1) << 4)
+    c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx, ry + 1) << 5)
+    c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx + 1, ry) << 6)
+    c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx, ry) << 7)
+    c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx - 1, ry) << 8)
+    c = c | (jb_get_pixel(ref_bmp, ref_stride, ref_w, ref_h, rx, ry - 1) << 9)
+    c
+}
+
+// Decodes a JBIG2 generic refinement region (ISO/IEC 14492 §6.3) relative to a reference bitmap.
+fn decode_jbig2_refinement_region(
+    data: [u8],
+    width: u64,
+    height: u64,
+    ref_sym: Jbig2Symbol,
+    dx: i64,
+    dy: i64,
+    template: u8,
+) -> Jbig2Symbol {
+    let stride = (width + 7) / 8
+    let bmp: Vec<u8> = Vec.with_capacity<u8>(stride * height)
+    let bi: u64 = 0
+    while bi < stride * height { bmp.push(0); bi = bi + 1 }
+    if width == 0 || height == 0 {
+        return Jbig2Symbol { width: width, height: height, stride: stride, bitmap: bmp }
+    }
+    let n_cx: u64 = if template == 0 { 8192 } else { 1024 }
+    let ctxs: Vec<MqContext> = Vec.with_capacity<MqContext>(n_cx)
+    let ci: u64 = 0
+    while ci < n_cx { ctxs.push(mq_context_new()); ci = ci + 1 }
+    let mq = mq_new(data)
+    let y: u64 = 0
+    while y < height {
+        let x: u64 = 0
+        while x < width {
+            let cx_idx = jb_refine_cx(
+                bmp, stride, width, height,
+                ref_sym.bitmap, ref_sym.stride, ref_sym.width, ref_sym.height,
+                x.to_i64(), y.to_i64(), dx, dy, template,
+            )
+            let p = mq_decode_cx(mut mq, mut ctxs[cx_idx])
+            jb_set_pixel(mut bmp, stride, x, y, p)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    Jbig2Symbol { width: width, height: height, stride: stride, bitmap: bmp }
+}
+
+// Decodes a JBIG2 symbol dictionary height-class sequence into an array of glyph bitmaps.
+fn decode_jbig2_symbol_dict(data: [u8], widths: [u64], heights: [u64], template: u8) -> Vec<Jbig2Symbol> {
+    let syms: Vec<Jbig2Symbol> = []
+    let count = if widths.len() < heights.len() { widths.len() } else { heights.len() }
+    let off: u64 = 0
+    let i: u64 = 0
+    while i < count {
+        let w = widths[i]
+        let h = heights[i]
+        let stride = (w + 7) / 8
+        let payload = if off < data.len() { data[off..data.len()] } else { [] }
+        let bmp = decode_jbig2_generic_arith(payload, w, h, template, false)
+        syms.push(Jbig2Symbol { width: w, height: h, stride: stride, bitmap: bmp })
+        off = off + stride * h
+        if off > data.len() { off = data.len() }
+        i = i + 1
+    }
+    syms
+}
+
+// Composes a decoded JBIG2 symbol onto a destination 1-bpp page bitmap using OR/XOR/REPLACE.
+fn jbig2_blit_symbol(
+    mut dst: Vec<u8>, dst_w: u64, dst_h: u64,
+    sym: Jbig2Symbol, px: i64, py: i64, comb_op: u8,
+) {
+    let dstride = (dst_w + 7) / 8
+    let y: u64 = 0
+    while y < sym.height {
+        let dy = py + y.to_i64()
+        if dy >= 0 && dy.to_u64() < dst_h {
+            let x: u64 = 0
+            while x < sym.width {
+                let dx = px + x.to_i64()
+                if dx >= 0 && dx.to_u64() < dst_w {
+                    let sbit = jb_get_pixel(sym.bitmap, sym.stride, sym.width, sym.height, x.to_i64(), y.to_i64())
+                    let dbit = jb_get_pixel(dst, dstride, dst_w, dst_h, dx, dy)
+                    let out: u8 = if comb_op == 0 { (dbit | sbit).to_u8() } // OR
+                        else if comb_op == 1 { (dbit & sbit).to_u8() } // AND
+                        else if comb_op == 2 { (dbit ^ sbit).to_u8() } // XOR
+                        else { sbit.to_u8() } // REPLACE
+                    jb_set_pixel(mut dst, dstride, dx.to_u64(), dy.to_u64(), out)
+                }
+                x = x + 1
+            }
+        }
+        y = y + 1
     }
 }

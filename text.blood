@@ -871,7 +871,7 @@ pub struct LinkAnnot {
     pub uri: str,
 }
 
-pub fn is_rtl_codepoint(cp: u64) -> bool {
+fn is_rtl_codepoint(cp: u64) -> bool {
     (cp >= 0x0590 && cp <= 0x05FF) || // Hebrew
     (cp >= 0x0600 && cp <= 0x06FF) || // Arabic
     (cp >= 0x0750 && cp <= 0x077F) || // Arabic Supplement
@@ -880,7 +880,7 @@ pub fn is_rtl_codepoint(cp: u64) -> bool {
     (cp >= 0xFE70 && cp <= 0xFEFF)    // Arabic Presentation Forms-B
 }
 
-pub fn is_indic_codepoint(cp: u64) -> bool {
+fn is_indic_codepoint(cp: u64) -> bool {
     cp >= 0x0900 && cp <= 0x0D7F // Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam
 }
 

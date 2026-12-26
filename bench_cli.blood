@@ -9,7 +9,7 @@ pub fn main() needs { std.sys.Host } {
     let pdf_path = args[0]
     let out_path = if args.len() >= 2 { args[1] } else { "bench_out.png" }
     let dpi: f64 = if args.len() >= 3 {
-        try { std.num.parse_f64(args[2])? } catch { _ => 144.0 }
+        try { std.num.parse_f64(args[2])? } catch { std.Malformed { .. } => 144.0 }
     } else {
         144.0
     }

@@ -82,7 +82,7 @@ fn sha256_push_u32_be(mut out: Vec<u8>, v: u32) {
 }
 
 // Pure-Blood FIPS 180-4 SHA-256 (used by PDF 1.7 V5/R5/R6 AES-256 security handlers).
-pub fn sha256_digest(input: [u8]) -> Vec<u8> {
+fn sha256_digest(input: [u8]) -> Vec<u8> {
     let k: [u32; 64] = [
         0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
         0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -291,7 +291,7 @@ pub fn derive_pdf_file_key(
 }
 
 // PDF 1.7 ExtensionLevel 3 / ISO 32000-2 V5/R5 SHA-256 key derivation helper.
-pub fn derive_pdf_v5_file_key(password: [u8], validation_salt: [u8]) -> Vec<u8> {
+fn derive_pdf_v5_file_key(password: [u8], validation_salt: [u8]) -> Vec<u8> {
     let buf: Vec<u8> = Vec.with_capacity<u8>(password.len() + validation_salt.len())
     let i: u64 = 0
     while i < password.len() && i < 127 { buf.push(password[i]); i = i + 1 }
@@ -302,7 +302,7 @@ pub fn derive_pdf_v5_file_key(password: [u8], validation_salt: [u8]) -> Vec<u8> 
 
 // ISO 32000-2 §7.6.4.3.4 Algorithm 2.B (R6) iterative SHA-256 hash derivation.
 // Executes at least 64 rounds and terminates when round >= 64 and last byte <= round - 32.
-pub fn compute_hash_r6(password: [u8], salt: [u8], udata: [u8]) -> Vec<u8> {
+fn compute_hash_r6(password: [u8], salt: [u8], udata: [u8]) -> Vec<u8> {
     let init: Vec<u8> = Vec.with_capacity<u8>(password.len() + salt.len() + udata.len())
     let i: u64 = 0
     while i < password.len() && i < 127 { init.push(password[i]); i = i + 1 }
@@ -404,7 +404,20 @@ pub fn parse_security_handler(doc: PdfDoc, password: str) -> Option<SecurityHand
         Option.None => (),
     }
     let pw_bytes = std.bytes.of_str(password)
-    let fkey = derive_pdf_file_key(pw_bytes, o_bytes, p_val, id0, bits, r, encrypt_meta)
+    let fkey = if v >= 5 {
+        let u_bytes: Vec<u8> = match dict_get(ed, "U") {
+            Option.Some(PdfObj.Str(s)) => s,
+            _ => [],
+        }
+        let salt: Vec<u8> = if u_bytes.len() >= 40 { u_bytes[32..40].to_vec() } else { [] }
+        if r >= 6 {
+            compute_hash_r6(pw_bytes, salt, [])
+        } else {
+            derive_pdf_v5_file_key(pw_bytes, salt)
+        }
+    } else {
+        derive_pdf_file_key(pw_bytes, o_bytes, p_val, id0, bits, r, encrypt_meta)
+    }
     Option.Some(SecurityHandler {
         v: v,
         r: r,

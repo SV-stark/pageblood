@@ -50,6 +50,7 @@ pub fn img_sample_rgb(img: DecodedImage, x: u64, y: u64) -> (f64, f64, f64, f64)
 // Bit reader (MSB-first for CCITT & JPEG)
 // ============================================================
 
+@derive(Copy)
 struct BitReader {
     data: [u8],
     pos: u64,
@@ -606,6 +607,7 @@ fn empty_huff() -> JpegHuff {
     JpegHuff { codes: [], vals: [], lens: [] }
 }
 
+@derive(Copy)
 struct JpegComp {
     id: u8,
     h_samp: u64,
@@ -765,7 +767,7 @@ fn idct_8x8(block: [f64], mut out: Vec<i64>) {
 }
 
 // Detect progressive JPEG (SOF2 marker 0xFFC2) streams.
-pub fn is_progressive_jpeg(input: [u8]) -> bool {
+fn is_progressive_jpeg(input: [u8]) -> bool {
     let i: u64 = 0
     while i + 1 < input.len() {
         if input[i] == 0xFF && input[i + 1] == 0xC2 { return true }

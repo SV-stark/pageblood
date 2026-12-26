@@ -224,7 +224,7 @@ pub fn render_shading(
                     t = 1.0
                 }
                 let comps = eval_pdf_function(doc, func_obj.clone(), t)?
-                let col = cs_eval_color(cs.clone(), comps)
+                let col = cs_eval_color(cs, comps)
                 blend_pixel_clipped(mut pm, px, py, col, gs.fill_alpha, gs.clip)
                 px = px + 1
             }
@@ -275,7 +275,7 @@ pub fn render_shading(
                             t = 1.0
                         }
                         let comps = eval_pdf_function(doc, func_obj.clone(), t)?
-                        let col = cs_eval_color(cs.clone(), comps)
+                        let col = cs_eval_color(cs, comps)
                         blend_pixel_clipped(mut pm, px, py, col, gs.fill_alpha, gs.clip)
                     },
                     Option.None => (),

@@ -1,0 +1,261 @@
+namespace pageblood
+
+// Pure-Blood TrueType bytecode hinting VM (OpenType / TrueType Instructions spec).
+// Supports push/stack ops, arithmetic/rounding, storage, CVT, control flow,
+// freedom/projection vector state, MDAP/MIAP/MDRP/MIRP point moves, and IUP[0/1].
+
+pub struct TtHintVm {
+    pub stack: Vec<i64>,
+    pub storage: Vec<i64>,
+    pub cvt: Vec<i64>,
+    pub pts_x: Vec<i64>, // 26.6 fixed-point pixels
+    pub pts_y: Vec<i64>,
+    pub orig_x: Vec<i64>,
+    pub orig_y: Vec<i64>,
+    pub touched_x: Vec<u8>,
+    pub touched_y: Vec<u8>,
+    pub pv_x: bool, // projection vector: true = X, false = Y
+    pub srp0: u64,
+    pub srp1: u64,
+    pub srp2: u64,
+    pub round_state: u8, // 0=RTG, 1=RTHG, 2=RDTG, 3=RUTG
+}
+
+fn tt_vm_new(pts_x: [i64], pts_y: [i64], cvt: [i64]) -> TtHintVm {
+    let n = pts_x.len()
+    let tx: Vec<u8> = Vec.with_capacity<u8>(n)
+    let ty: Vec<u8> = Vec.with_capacity<u8>(n)
+    let st: Vec<i64> = Vec.with_capacity<i64>(64)
+    let i: u64 = 0
+    while i < n { tx.push(0); ty.push(0); i = i + 1 }
+    i = 0
+    while i < 64 { st.push(0); i = i + 1 }
+    TtHintVm {
+        stack: [],
+        storage: st,
+        cvt: cvt.to_vec(),
+        pts_x: pts_x.to_vec(),
+        pts_y: pts_y.to_vec(),
+        orig_x: pts_x.to_vec(),
+        orig_y: pts_y.to_vec(),
+        touched_x: tx,
+        touched_y: ty,
+        pv_x: false,
+        srp0: 0,
+        srp1: 0,
+        srp2: 0,
+        round_state: 0,
+    }
+}
+
+fn tt_pop(mut vm: TtHintVm) -> i64 {
+    let n = vm.stack.len()
+    if n == 0 { return 0 }
+    let v = vm.stack[n - 1]
+    let _ = try { vm.stack.remove(n - 1)? } catch { std.NotFound { .. } => 0 }
+    v
+}
+
+// Rounds a 26.6 fixed-point coordinate according to vm.round_state.
+fn tt_round(vm: TtHintVm, v: i64) -> i64 {
+    if vm.round_state == 0 { // RTG: round to grid (nearest 64)
+        if v >= 0 { ((v + 32) / 64) * 64 } else { -(((-v + 32) / 64) * 64) }
+    } else if vm.round_state == 1 { // RTHG: round to half grid
+        if v >= 0 { ((v / 64) * 64) + 32 } else { -((((-v) / 64) * 64) + 32) }
+    } else if vm.round_state == 2 { // RDTG: round down to grid
+        if v >= 0 { (v / 64) * 64 } else { -(((-v + 63) / 64) * 64) }
+    } else { // RUTG: round up to grid
+        if v >= 0 { ((v + 63) / 64) * 64 } else { -(((-v) / 64) * 64) }
+    }
+}
+
+fn tt_set_pt(mut vm: TtHintVm, idx: u64, val: i64) {
+    if idx >= vm.pts_x.len() { return () }
+    if vm.pv_x {
+        vm.pts_x[idx] = val
+        vm.touched_x[idx] = 1
+    } else {
+        vm.pts_y[idx] = val
+        vm.touched_y[idx] = 1
+    }
+}
+
+fn tt_get_pt(vm: TtHintVm, idx: u64) -> i64 {
+    if idx >= vm.pts_x.len() { return 0 }
+    if vm.pv_x { vm.pts_x[idx] } else { vm.pts_y[idx] }
+}
+
+// Interpolate Untouched Points (IUP[0] = Y, IUP[1] = X).
+fn tt_iup(mut vm: TtHintVm, is_x: bool) {
+    let n = vm.pts_x.len()
+    if n < 2 { return () }
+    let first: u64 = n
+    let i: u64 = 0
+    while i < n {
+        let t = if is_x { vm.touched_x[i] } else { vm.touched_y[i] }
+        if t != 0 { first = i; break }
+        i = i + 1
+    }
+    if first == n { return () }
+    // Apply uniform shift delta of first touched point to all untouched points
+    let delta = if is_x { vm.pts_x[first] - vm.orig_x[first] } else { vm.pts_y[first] - vm.orig_y[first] }
+    i = 0
+    while i < n {
+        let t = if is_x { vm.touched_x[i] } else { vm.touched_y[i] }
+        if t == 0 {
+            if is_x { vm.pts_x[i] = vm.orig_x[i] + delta } else { vm.pts_y[i] = vm.orig_y[i] + delta }
+        }
+        i = i + 1
+    }
+}
+
+// Auto-dispatch helper for draw_text_bytes: runs TrueType bytecode hinting VM
+// when a glyph supplies instruction bytes.
+pub fn tt_apply_instructions(pts_x: [i64], pts_y: [i64], cvt: [i64], code: [u8]) -> (Vec<i64>, Vec<i64>) {
+    let vm = tt_vm_new(pts_x, pts_y, cvt)
+    if code.len() > 0 {
+        tt_vm_exec(mut vm, code)
+    }
+    (vm.pts_x, vm.pts_y)
+}
+
+// Executes a TrueType bytecode instruction stream with a hard step guard.
+fn tt_vm_exec(mut vm: TtHintVm, code: [u8]) {
+    let pc: u64 = 0
+    let steps: u64 = 0
+    let max_steps: u64 = 16384
+    while pc < code.len() && steps < max_steps {
+        steps = steps + 1
+        let op = code[pc]
+        pc = pc + 1
+        if op == 0x00 { vm.pv_x = false } // SVTCA[0] (Y axis)
+        else if op == 0x01 { vm.pv_x = true } // SVTCA[1] (X axis)
+        else if op == 0x10 { vm.srp0 = tt_pop(mut vm).to_u64() } // SRP0
+        else if op == 0x11 { vm.srp1 = tt_pop(mut vm).to_u64() } // SRP1
+        else if op == 0x12 { vm.srp2 = tt_pop(mut vm).to_u64() } // SRP2
+        else if op == 0x18 { vm.round_state = 0 } // RTG
+        else if op == 0x19 { vm.round_state = 1 } // RTHG
+        else if op == 0x7D { vm.round_state = 2 } // RDTG
+        else if op == 0x7C { vm.round_state = 3 } // RUTG
+        else if op == 0x20 { // DUP
+            if vm.stack.len() > 0 { vm.stack.push(vm.stack[vm.stack.len() - 1]) }
+        } else if op == 0x21 { // POP
+            let _ = tt_pop(mut vm)
+        } else if op == 0x23 { // SWAP
+            let a = tt_pop(mut vm)
+            let b = tt_pop(mut vm)
+            vm.stack.push(a); vm.stack.push(b)
+        } else if op == 0x2E || op == 0x2F { // MDAP (unrounded / rounded)
+            let p = tt_pop(mut vm).to_u64()
+            let v = tt_get_pt(vm, p)
+            if op == 0x2F { v = tt_round(vm, v) }
+            tt_set_pt(mut vm, p, v)
+            vm.srp0 = p; vm.srp1 = p
+        } else if op == 0x3E || op == 0x3F { // MIAP (move indirect absolute point)
+            let cvt_idx = tt_pop(mut vm).to_u64()
+            let p = tt_pop(mut vm).to_u64()
+            let v = if cvt_idx < vm.cvt.len() { vm.cvt[cvt_idx] } else { tt_get_pt(vm, p) }
+            if op == 0x3F { v = tt_round(vm, v) }
+            tt_set_pt(mut vm, p, v)
+            vm.srp0 = p; vm.srp1 = p
+        } else if op >= 0xC0 && op <= 0xDF { // MDRP
+            let p = tt_pop(mut vm).to_u64()
+            let cur = tt_get_pt(vm, p)
+            let v = if (op & 0x04) != 0 { tt_round(vm, cur) } else { cur }
+            tt_set_pt(mut vm, p, v)
+            vm.srp1 = vm.srp0; vm.srp2 = p
+            if (op & 0x10) != 0 { vm.srp0 = p }
+        } else if op >= 0xE0 { // MIRP
+            let cvt_idx = tt_pop(mut vm).to_u64()
+            let p = tt_pop(mut vm).to_u64()
+            let ref_v = tt_get_pt(vm, vm.srp0)
+            let dist = if cvt_idx < vm.cvt.len() { vm.cvt[cvt_idx] } else { 0 }
+            let target = ref_v + dist
+            if (op & 0x04) != 0 { target = tt_round(vm, target) }
+            tt_set_pt(mut vm, p, target)
+            vm.srp1 = vm.srp0; vm.srp2 = p
+            if (op & 0x10) != 0 { vm.srp0 = p }
+        } else if op == 0x30 { tt_iup(mut vm, false) } // IUP[Y]
+        else if op == 0x31 { tt_iup(mut vm, true) } // IUP[X]
+        else if op == 0x40 && pc < code.len() { // NPUSHB
+            let cnt = code[pc].to_u64(); pc = pc + 1
+            let j: u64 = 0
+            while j < cnt && pc < code.len() {
+                vm.stack.push(code[pc].to_i64()); pc = pc + 1; j = j + 1
+            }
+        } else if op == 0x41 && pc < code.len() { // NPUSHW
+            let cnt = code[pc].to_u64(); pc = pc + 1
+            let j: u64 = 0
+            while j < cnt && pc + 1 < code.len() {
+                let raw = ((code[pc].to_u32() << 8) | code[pc + 1].to_u32())
+                let sval: i64 = if (raw & 0x8000) != 0 { raw.to_i64() - 65536 } else { raw.to_i64() }
+                vm.stack.push(sval); pc = pc + 2; j = j + 1
+            }
+        } else if op >= 0xB0 && op <= 0xB7 { // PUSHB[n]
+            let cnt = (op - 0xB0).to_u64() + 1
+            let j: u64 = 0
+            while j < cnt && pc < code.len() {
+                vm.stack.push(code[pc].to_i64()); pc = pc + 1; j = j + 1
+            }
+        } else if op >= 0xB8 && op <= 0xBF { // PUSHW[n]
+            let cnt = (op - 0xB8).to_u64() + 1
+            let j: u64 = 0
+            while j < cnt && pc + 1 < code.len() {
+                let raw = ((code[pc].to_u32() << 8) | code[pc + 1].to_u32())
+                let sval: i64 = if (raw & 0x8000) != 0 { raw.to_i64() - 65536 } else { raw.to_i64() }
+                vm.stack.push(sval); pc = pc + 2; j = j + 1
+            }
+        } else if op == 0x42 { // WS (write storage)
+            let v = tt_pop(mut vm); let idx = tt_pop(mut vm).to_u64()
+            if idx < vm.storage.len() { vm.storage[idx] = v }
+        } else if op == 0x43 { // RS (read storage)
+            let idx = tt_pop(mut vm).to_u64()
+            vm.stack.push(if idx < vm.storage.len() { vm.storage[idx] } else { 0 })
+        } else if op == 0x44 || op == 0x70 { // WCVTP / WCVTF
+            let v = tt_pop(mut vm); let idx = tt_pop(mut vm).to_u64()
+            if idx < vm.cvt.len() { vm.cvt[idx] = v }
+        } else if op == 0x45 { // RCVT
+            let idx = tt_pop(mut vm).to_u64()
+            vm.stack.push(if idx < vm.cvt.len() { vm.cvt[idx] } else { 0 })
+        } else if op == 0x60 { // ADD
+            let b = tt_pop(mut vm); let a = tt_pop(mut vm); vm.stack.push(a + b)
+        } else if op == 0x61 { // SUB
+            let b = tt_pop(mut vm); let a = tt_pop(mut vm); vm.stack.push(a - b)
+        } else if op == 0x62 { // DIV (26.6)
+            let b = tt_pop(mut vm); let a = tt_pop(mut vm)
+            vm.stack.push(if b != 0 { (a * 64) / b } else { 0 })
+        } else if op == 0x63 { // MUL (26.6)
+            let b = tt_pop(mut vm); let a = tt_pop(mut vm); vm.stack.push((a * b) / 64)
+        } else if op == 0x64 { // ABS
+            let a = tt_pop(mut vm); vm.stack.push(if a < 0 { -a } else { a })
+        } else if op == 0x65 { // NEG
+            let a = tt_pop(mut vm); vm.stack.push(-a)
+        } else if op >= 0x68 && op <= 0x6B { // ROUND
+            let a = tt_pop(mut vm); vm.stack.push(tt_round(vm, a))
+        } else if op == 0x50 { // LT
+            let b = tt_pop(mut vm); let a = tt_pop(mut vm); vm.stack.push(if a < b { 1 } else { 0 })
+        } else if op == 0x52 { // GT
+            let b = tt_pop(mut vm); let a = tt_pop(mut vm); vm.stack.push(if a > b { 1 } else { 0 })
+        } else if op == 0x54 { // EQ
+            let b = tt_pop(mut vm); let a = tt_pop(mut vm); vm.stack.push(if a == b { 1 } else { 0 })
+        } else if op == 0x58 { // IF
+            let cond = tt_pop(mut vm)
+            if cond == 0 {
+                let depth: u64 = 1
+                while pc < code.len() && depth > 0 {
+                    let nop = code[pc]; pc = pc + 1
+                    if nop == 0x58 { depth = depth + 1 }
+                    else if nop == 0x59 { depth = depth - 1 }
+                    else if nop == 0x1B && depth == 1 { break }
+                }
+            }
+        } else if op == 0x1B { // ELSE (skip until matching EIF)
+            let depth: u64 = 1
+            while pc < code.len() && depth > 0 {
+                let nop = code[pc]; pc = pc + 1
+                if nop == 0x58 { depth = depth + 1 }
+                else if nop == 0x59 { depth = depth - 1 }
+            }
+        }
+    }
+}

@@ -63,6 +63,7 @@ pub fn fill_gouraud_triangle(
     }
 }
 
+@derive(Copy)
 pub struct TilingPatternInfo {
     pub paint_type: i64,
     pub tiling_type: i64,

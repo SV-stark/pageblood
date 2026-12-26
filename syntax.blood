@@ -499,7 +499,10 @@ pub fn decode_ascii85(input: [u8]) -> Vec<u8> fails { PdfError } {
     }
     if group.len() > 1 {
         let orig_len = group.len()
-        while group.len() < 5 { group.push(84) }
+        if orig_len < 5 {
+            group.reserve(5 - orig_len)
+            while group.len() < 5 { group.push(84) }
+        }
         let v: u64 = group[0] * 52200625 + group[1] * 614125 + group[2] * 7225 + group[3] * 85 + group[4]
         if orig_len >= 2 { out.push_byte(((v >> 24) & 255).to_u8()) }
         if orig_len >= 3 { out.push_byte(((v >> 16) & 255).to_u8()) }
@@ -614,18 +617,29 @@ pub fn decode_lzw(input: [u8], early_change: i64, max_out: u64) -> Vec<u8> fails
     std.bytes.Bytes.into_vec(move out)
 }
 
+fn inflate_err_none(e: std.compress.deflate.Error) -> Option<Vec<u8>> {
+    match e {
+        .Malformed => Option.None,
+        .Truncated => Option.None,
+        .OutputTooLarge => Option.None,
+        .ChecksumMismatch => Option.None,
+        .BlockLimit => Option.None,
+        .UnsupportedDictionary => Option.None,
+    }
+}
+
 pub fn decode_flate(input: [u8], max_out: u64) -> Vec<u8> fails { PdfError } {
     let opts = std.compress.deflate.Options { max_out: max_out, max_blocks: 1_000_000, size_hint: 0 }
-    let r: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate_zlib(input, opts)?) } catch { _ => Option.None }
+    let r: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate_zlib(input, opts)?) } catch { e => inflate_err_none(e) }
     match r {
         Option.Some(v) => return v,
         Option.None => {
-            let r2: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate(input, opts)?) } catch { _ => Option.None }
+            let r2: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate(input, opts)?) } catch { e => inflate_err_none(e) }
             match r2 {
                 Option.Some(v2) => return v2,
                 Option.None => {
                     if input.len() > 2 {
-                        let r3: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate(input[2..input.len()], opts)?) } catch { _ => Option.None }
+                        let r3: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate(input[2..input.len()], opts)?) } catch { e => inflate_err_none(e) }
                         match r3 {
                             Option.Some(v3) => return v3,
                             Option.None => (),
@@ -646,7 +660,7 @@ pub fn paeth_predictor(a: i64, b: i64, c: i64) -> i64 {
     if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
 }
 
-pub fn apply_png_predictor(raw: [u8], columns: u64, bpp: u64) -> Vec<u8> fails { PdfError } {
+pub fn apply_png_predictor(raw: [u8], columns: u64, bpp: u64) -> Vec<u8> {
     let row_bytes = columns * bpp
     let stride = row_bytes + 1
     if stride == 0 || raw.len() == 0 {
@@ -698,7 +712,7 @@ fn apply_single_filter(cur: [u8], f: str, dp_opt: Option<view PdfObj>, start: u6
                     let colors = match dict_get_int(dp, "Colors") { Option.Some(x) => x.to_u64(), Option.None => 1 }
                     let bpc = match dict_get_int(dp, "BitsPerComponent") { Option.Some(x) => x.to_u64(), Option.None => 8 }
                     let bpp = (colors * bpc + 7) / 8
-                    return apply_png_predictor(dec, cols, bpp)?
+                    return apply_png_predictor(dec, cols, bpp)
                 }
                 return dec
             },
@@ -769,8 +783,11 @@ pub fn find_startxref(data: [u8]) -> u64 fails { PdfError } {
 }
 
 pub fn ensure_xref_len(mut xref: Vec<XRefEntry>, needed: u64) {
-    while xref.len() < needed {
-        xref.push(XRefEntry.Free)
+    if xref.len() < needed {
+        xref.reserve(needed - xref.len())
+        while xref.len() < needed {
+            xref.push(XRefEntry.Free)
+        }
     }
 }
 

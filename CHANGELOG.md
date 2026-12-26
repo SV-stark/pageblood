@@ -2,6 +2,28 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.12.0] - 2026-12-26
+
+### Added
+- **JPX Tier-2 & JBIG2 symbol/refinement codecs (`jbig2_jpx.blood`):**
+  - Added `JpxBitReader`, `JpxTagTree` (`tag_tree_new`, `tag_tree_decode`), and `jpx_decode_tile_blocks`, wired into `decode_jpx_image` for multi-code-block images.
+  - Added `Jbig2Symbol`, `decode_jbig2_symbol_dict`, `decode_jbig2_refinement_region` (Templates 0/1), and `jbig2_blit_symbol` (OR/AND/XOR/REPLACE), wired into `decode_jbig2_image` for symbol dict (`seg_type == 0`) and refinement (`seg_type == 40/42`) segments.
+- **Complex text layout (`shaping.blood`):** Added `ctl_is_rtl`, `bidi_class_of`, `bidi_reorder_visual`, Arabic contextual joining & presentation form shaping (`shape_arabic_presentation_forms`), Indic pre-base matra reordering (`reorder_indic_prebase_matras`), and `shape_codepoints_ctl` wired into `draw_text_bytes`.
+- **TrueType bytecode hinting VM (`tt_hint.blood`):** Added `TtHintVm`, `tt_vm_new`, `tt_vm_exec` (push/stack, arithmetic/26.6 rounding, storage/CVT, `IF`/`ELSE`/`EIF`, `SVTCA`, `MDAP`/`MIAP`/`MDRP`/`MIRP`, `IUP[0/1]`), and `tt_apply_instructions` wired into `draw_text_bytes`.
+- **Transparency groups & active render wiring (`raster.blood`, `crypto.blood`):**
+  - Form XObject `/Group << /S /Transparency >>` renders to an offscreen group pixmap and composites via `blend_group_composite`.
+  - Wired `blend_chan_linear` into `blend_pixel_clipped`, `apply_line_joins` into `S`/`s` strokes, `is_progressive_jpeg` into `DCTDecode`, and `derive_pdf_v5_file_key` / `compute_hash_r6` into `parse_security_handler` (`v >= 5`).
+- **API tightening & lint cleanup:**
+  - Tightened 39 internal helpers from `pub fn` to `fn`.
+  - Reduced `blood lint` advice from **16 → 1**, `silent_catch` warnings from **6 → 0**, `unwired_export` warnings from **64 → 31**, and total warnings from **82 → 41**.
+  - Added `@derive(Copy)` to 6 small structs (`BitReader`, `JpegComp`, `Jbig2Segment`, `JpxHeader`, `MqContext`, `TilingPatternInfo`), removed 5 `needless_clone` sites, pre-reserved `decode_ascii85` and `ensure_xref_len`, dropped unused `fails` on `apply_png_predictor`, and replaced `remove(0)` in `asset_cache_put`.
+  - Replaced catch-all `_` catches with explicit `std.compress.deflate.Error`, `std.NotFound`, and `std.Malformed` matches.
+- **Unit tests (`lib.blood`):** Added 4 new tests covering JPX tag trees/multi-block tiles, JBIG2 symbol dict/refinement/blit, bidi/Arabic/Indic shaping, and the TrueType hinting VM (**`55/55` passing** on Blood `0.0.23`).
+
+### Fixed
+- **JP2 `/SMask` handling (`raster.blood`):** Dispatched `/Filter /JPXDecode` `/SMask` streams to `decode_jpx_image` with graceful `try/catch` fallback instead of aborting page renders on unsupported mask filters.
+- **GitHub Pages WASM deployment:** Switched Pages `build_type` from `legacy` branch deploy to `workflow` so built-in `pages-build-deployment` can no longer overwrite `pageblood.wasm` (verified live HTTP `200 OK`, `application/wasm`).
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

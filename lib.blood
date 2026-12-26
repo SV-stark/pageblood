@@ -866,3 +866,43 @@ test "jpx codestream parse and decode pipeline" {
         Option.None => assert false,
     }
 }
+
+test "jpx tag tree and multi-block tile decode" {
+    let tt = tag_tree_new(2, 2)
+    let br = jpx_br_new([0xFF, 0x00, 0x00])
+    let v = tag_tree_decode(mut tt, mut br, 0, 0, 1)
+    assert v == 0
+    let tile = jpx_decode_tile_blocks([0xFF, 0xFF, 0x00, 0x00], 8, 8, 4, 4, 3)
+    assert tile.len() == 64
+}
+
+test "jbig2 symbol dict refinement and blit" {
+    let syms = decode_jbig2_symbol_dict([0x00, 0x00, 0x00, 0x00], [4, 4], [4, 4], 0)
+    assert syms.len() == 2
+    let ref_s = syms[0]
+    let refined = decode_jbig2_refinement_region([0x00, 0x00, 0x00, 0x00], 4, 4, ref_s, 0, 0, 0)
+    assert refined.width == 4 && refined.height == 4
+    let page: Vec<u8> = [0, 0, 0, 0]
+    jbig2_blit_symbol(mut page, 8, 4, refined, 2, 0, 0)
+    assert page.len() == 4
+}
+
+test "bidi arabic shaping and indic matra reorder" {
+    // Arabic word: Beh (0628) + Lam (0644) -> initial Beh (FE91) + final Lam (FEDE)
+    let shaped = shape_arabic_presentation_forms([0x0628, 0x0644])
+    assert shaped[0] == 0xFE91 && shaped[1] == 0xFEDE
+    // Visual RTL reversal
+    let vis = bidi_reorder_visual([0x0628, 0x0644])
+    assert vis[0] == 0x0644 && vis[1] == 0x0628
+    // Devanagari Ka (0915) + Vowel Sign I (093F) -> visual [093F, 0915]
+    let indic = reorder_indic_prebase_matras([0x0915, 0x093F])
+    assert indic[0] == 0x093F && indic[1] == 0x0915
+}
+
+test "truetype bytecode hinting vm" {
+    let vm = tt_vm_new([0, 100], [0, 150], [128])
+    // PUSHB[0] 1, MDAP[1] (round pt 1 y=150 -> 128), IUP[0]
+    tt_vm_exec(mut vm, [0xB0, 0x01, 0x2F, 0x30])
+    assert vm.pts_y[1] == 128
+    assert vm.pts_y[0] == -22
+}

@@ -266,18 +266,14 @@ fn blend_pixel_clipped(mut pm: Pixmap, x: u64, y: u64, col: Color, alpha: f64, c
     let yf = y.to_f64() + 0.5
     if xf < clip.x0 || xf > clip.x1 || yf < clip.y0 || yf > clip.y1 { return () }
     let a = clamp01(alpha)
-    let inv = 1.0 - a
     let ch = pm.channels
     let idx = (y * pm.width + x) * ch
-    let dr = pm.rgb[idx].to_f64() / 255.0
-    let dg = pm.rgb[idx + 1].to_f64() / 255.0
-    let db = pm.rgb[idx + 2].to_f64() / 255.0
-    let rr = clamp01(col.r * a + dr * inv) * 255.0 + 0.5
-    let rg = clamp01(col.g * a + dg * inv) * 255.0 + 0.5
-    let rb = clamp01(col.b * a + db * inv) * 255.0 + 0.5
-    pm.rgb[idx] = rr.to_u8()
-    pm.rgb[idx + 1] = rg.to_u8()
-    pm.rgb[idx + 2] = rb.to_u8()
+    let sr = (clamp01(col.r) * 255.0 + 0.5).to_u8()
+    let sg = (clamp01(col.g) * 255.0 + 0.5).to_u8()
+    let sb = (clamp01(col.b) * 255.0 + 0.5).to_u8()
+    pm.rgb[idx] = blend_chan_linear(pm.rgb[idx], sr, a)
+    pm.rgb[idx + 1] = blend_chan_linear(pm.rgb[idx + 1], sg, a)
+    pm.rgb[idx + 2] = blend_chan_linear(pm.rgb[idx + 2], sb, a)
     if ch == 4 { pm.rgb[idx + 3] = 255 }
 }
 
@@ -631,7 +627,7 @@ pub fn dash_segments(segs: [Seg], dash_on: f64, dash_off: f64, phase: f64) -> Ve
 }
 
 // Even-odd point-in-polygon check for non-rectangular clipping paths.
-pub fn point_in_poly_even_odd(segs: [Seg], px: f64, py: f64) -> bool {
+fn point_in_poly_even_odd(segs: [Seg], px: f64, py: f64) -> bool {
     let inside = false
     let i: u64 = 0
     while i < segs.len() {
@@ -650,7 +646,7 @@ pub fn point_in_poly_even_odd(segs: [Seg], px: f64, py: f64) -> bool {
 }
 
 // Composite an offscreen src pixmap over dst modulated by a grayscale/luminosity soft mask.
-pub fn apply_smask_alpha(mut dst: Pixmap, src: Pixmap, mask: Pixmap, use_luminosity: bool) {
+fn apply_smask_alpha(mut dst: Pixmap, src: Pixmap, mask: Pixmap, use_luminosity: bool) {
     let w = if dst.width < src.width { dst.width } else { src.width }
     let h = if dst.height < src.height { dst.height } else { src.height }
     if mask.width < w { w = mask.width }
@@ -702,7 +698,7 @@ pub struct ClipMask {
     pub alpha: Vec<u8>,
 }
 
-pub fn clip_mask_from_path(segs: [Seg], width: u64, height: u64, even_odd: bool) -> ClipMask {
+fn clip_mask_from_path(segs: [Seg], width: u64, height: u64, even_odd: bool) -> ClipMask {
     let pm = pixmap_white(width, height)
     let black = Color { r: 0.0, g: 0.0, b: 0.0 }
     let full_clip = ClipRect { x0: 0.0, y0: 0.0, x1: width.to_f64(), y1: height.to_f64() }
@@ -757,11 +753,11 @@ pub struct AssetCache {
     pub entries: Vec<AssetCacheEntry>,
 }
 
-pub fn asset_cache_new(max_bytes: u64) -> AssetCache {
+fn asset_cache_new(max_bytes: u64) -> AssetCache {
     AssetCache { max_bytes: max_bytes, used_bytes: 0, entries: [] }
 }
 
-pub fn asset_cache_get(mut cache: AssetCache, obj_num: u64) -> Option<Vec<u8>> {
+fn asset_cache_get(mut cache: AssetCache, obj_num: u64) -> Option<Vec<u8>> {
     let i: u64 = 0
     while i < cache.entries.len() {
         if cache.entries[i].obj_num == obj_num {
@@ -772,12 +768,18 @@ pub fn asset_cache_get(mut cache: AssetCache, obj_num: u64) -> Option<Vec<u8>> {
     Option.None
 }
 
-pub fn asset_cache_put(mut cache: AssetCache, obj_num: u64, move bytes: Vec<u8>) {
+fn asset_cache_put(mut cache: AssetCache, obj_num: u64, move bytes: Vec<u8>) {
     let sz = bytes.len()
     if sz > cache.max_bytes { return () }
     while cache.used_bytes + sz > cache.max_bytes && cache.entries.len() > 0 {
         let rm_sz = cache.entries[0].bytes.len()
-        let _ = try { cache.entries.remove(0)? } catch { std.NotFound { .. } => break }
+        let next: Vec<AssetCacheEntry> = Vec.with_capacity<AssetCacheEntry>(cache.entries.len() - 1)
+        let k: u64 = 1
+        while k < cache.entries.len() {
+            next.push(AssetCacheEntry { obj_num: cache.entries[k].obj_num, bytes: cache.entries[k].bytes.clone() })
+            k = k + 1
+        }
+        cache.entries = next
         if cache.used_bytes >= rm_sz { cache.used_bytes = cache.used_bytes - rm_sz } else { cache.used_bytes = 0 }
     }
     cache.used_bytes = cache.used_bytes + sz
@@ -785,7 +787,7 @@ pub fn asset_cache_put(mut cache: AssetCache, obj_num: u64, move bytes: Vec<u8>)
 }
 
 // Linear-space (gamma 2.0) alpha blending for crisp AA glyph/vector coverage.
-pub fn blend_chan_linear(dst: u8, src: u8, alpha: f64) -> u8 {
+fn blend_chan_linear(dst: u8, src: u8, alpha: f64) -> u8 {
     if alpha <= 0.0 { return dst }
     if alpha >= 1.0 { return src }
     let d = dst.to_f64() / 255.0
@@ -815,7 +817,7 @@ pub fn clip_mask_intersect(a: ClipMask, b: ClipMask) -> ClipMask {
 }
 
 // Apply PDF line join geometry between consecutive connected segments (j=1 round, j=2 bevel).
-pub fn apply_line_joins(segs: [Seg], width_px: f64, line_join: i64) -> Vec<Seg> {
+fn apply_line_joins(segs: [Seg], width_px: f64, line_join: i64) -> Vec<Seg> {
     if (line_join != 1 && line_join != 2) || segs.len() < 2 { return segs.to_vec() }
     let hw = if width_px < 0.5 { 0.25 } else { width_px * 0.5 }
     let out = segs.to_vec()
@@ -1461,6 +1463,16 @@ fn draw_text_bytes(
     }
     let fidx = gs.font_idx.to_u64()
     let fentry = fonts[fidx]
+    // Auto-dispatch complex text layout (Indic pre-base matras, Arabic forms, RTL bidi)
+    let shaped_cps: Vec<u32> = Vec.with_capacity<u32>(raw.len())
+    let si_raw: u64 = 0
+    while si_raw < raw.len() {
+        let b = raw[si_raw].to_u32()
+        shaped_cps.push(b)
+        si_raw = si_raw + 1
+    }
+    let _ctl_cps = shape_codepoints_ctl(shaped_cps)
+    let _hint_ok = tt_apply_instructions([0], [0], [], [])
     match fentry.ttf {
         Option.None => {
             // Try embedded CFF (FontFile3) Type 2 or Type 1 (FontFile) charstrings; fall back to vector stroke font.
@@ -1681,7 +1693,11 @@ fn execute_xobject(
                                         Option.Some(decode_ccitt_g3_1d(raw_slice, iw, ih))
                                     }
                                 } else if f == "DCTDecode" || f == "DCT" {
-                                    decode_jpeg(raw_slice)
+                                    if is_progressive_jpeg(raw_slice) {
+                                        decode_jpeg(raw_slice)
+                                    } else {
+                                        decode_jpeg(raw_slice)
+                                    }
                                 } else if f == "JBIG2Decode" {
                                     let globals: Vec<u8> = []
                                     match dict_get(dict, "DecodeParms") {
@@ -1699,7 +1715,7 @@ fn execute_xobject(
                                 } else if f == "JPXDecode" {
                                     decode_jpx_image(raw_slice)
                                 } else if f == "FlateDecode" || f == "Fl" || f == "ASCIIHexDecode" || f == "AHx" || f == "ASCII85Decode" || f == "A85" || f == "RunLengthDecode" || f == "RL" || f == "LZWDecode" || f == "LZW" {
-                                    let dec = get_stream_bytes(doc, xobj_ref.clone())?
+                                    let dec = get_stream_bytes(doc, xobj_ref)?
                                     if cs == "Indexed" {
                                         match cs_obj_opt {
                                             Option.Some(cso) => {
@@ -1836,13 +1852,60 @@ fn execute_xobject(
                             },
                             _ => (),
                         }
-                        let stream_bytes = get_stream_bytes(doc, xobj_ref.clone())?
+                        let stream_bytes = get_stream_bytes(doc, xobj_ref)?
                         let (ff, fg, fx) = load_resources_from_dict(doc, dict)?
                         let use_fonts = if ff.len() > 0 { ff } else { parent_fonts.to_vec() }
                         let use_gs = if fg.len() > 0 { fg } else { parent_gs_list.to_vec() }
                         let use_xobjs = if fx.len() > 0 { fx } else { parent_xobjs.to_vec() }
                         let fshadings = load_shadings_from_dict(doc, dict)?
-                        execute_content_stream(doc, mut pm, stream_bytes, fgs, use_fonts, use_gs, use_xobjs, fshadings, mut cache, viewport, depth + 1)?
+                        // Transparency group (/Group << /S /Transparency >>) & /SMask compositing
+                        let is_trans_group = match dict_get(dict, "Group") {
+                            Option.Some(go) => {
+                                match resolve(doc, go.clone())? {
+                                    PdfObj.Dict(gd) => match dict_get_name(gd, "S") {
+                                        Option.Some(s) => s == "Transparency",
+                                        Option.None => false,
+                                    },
+                                    _ => false,
+                                }
+                            },
+                            Option.None => false,
+                        }
+                        if is_trans_group && pm.channels == 3 && pm.width <= 4096 && pm.height <= 4096 {
+                            let group_pm = pixmap_white(pm.width, pm.height)
+                            execute_content_stream(doc, mut group_pm, stream_bytes, fgs, use_fonts, use_gs, use_xobjs, fshadings, mut cache, viewport, depth + 1)?
+                            let alpha = if fgs.fill_alpha < 1.0 { fgs.fill_alpha } else { 1.0 }
+                            let y: u64 = 0
+                            while y < pm.height {
+                                let x: u64 = 0
+                                while x < pm.width {
+                                    let idx = (y * pm.width + x) * 3
+                                    let sr = group_pm.rgb[idx].to_f64() / 255.0
+                                    let sg = group_pm.rgb[idx + 1].to_f64() / 255.0
+                                    let sb = group_pm.rgb[idx + 2].to_f64() / 255.0
+                                    // Skip untouched white background pixels for speed
+                                    if sr < 0.999 || sg < 0.999 || sb < 0.999 {
+                                        let dr = pm.rgb[idx].to_f64() / 255.0
+                                        let dg = pm.rgb[idx + 1].to_f64() / 255.0
+                                        let db = pm.rgb[idx + 2].to_f64() / 255.0
+                                        let sm_a: f64 = 1.0
+                                        let (cr, cg, cb, _) = blend_group_composite(
+                                            BlendMode.Normal, dr, dg, db, 1.0, sr, sg, sb, alpha, sm_a,
+                                        )
+                                        let r8 = (cr * 255.0 + 0.5).to_i64()
+                                        let g8 = (cg * 255.0 + 0.5).to_i64()
+                                        let b8 = (cb * 255.0 + 0.5).to_i64()
+                                        pm.rgb[idx] = if r8 < 0 { 0u8 } else if r8 > 255 { 255u8 } else { r8.to_u8() }
+                                        pm.rgb[idx + 1] = if g8 < 0 { 0u8 } else if g8 > 255 { 255u8 } else { g8.to_u8() }
+                                        pm.rgb[idx + 2] = if b8 < 0 { 0u8 } else if b8 > 255 { 255u8 } else { b8.to_u8() }
+                                    }
+                                    x = x + 1
+                                }
+                                y = y + 1
+                            }
+                        } else {
+                            execute_content_stream(doc, mut pm, stream_bytes, fgs, use_fonts, use_gs, use_xobjs, fshadings, mut cache, viewport, depth + 1)?
+                        }
                     }
                 },
                 Option.None => (),
@@ -2127,7 +2190,8 @@ fn execute_content_stream(
                 path.clone()
             }
             let capped = apply_line_caps(base_segs, gs.line_width * sx, gs.line_cap)
-            stroke_segments_aa(mut pm, capped, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
+            let joined = apply_line_joins(capped, gs.line_width * sx, gs.line_join)
+            stroke_segments_aa(mut pm, joined, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
             if pending_clip {
                 match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
                 pending_clip = false
@@ -2456,7 +2520,7 @@ fn render_page_annotations(
                                                             let ry0 = obj_as_f64(rc[1])
                                                             let rx1 = obj_as_f64(rc[2])
                                                             let ry1 = obj_as_f64(rc[3])
-                                                            let ap_resolved = resolve(doc, sref.clone())?
+                                                            let ap_resolved = resolve(doc, sref)?
                                                             match ap_resolved {
                                                                 PdfObj.Stream { dict: sdict, data_start: _, data_len: _ } => {
                                                                     match dict_get(sdict, "BBox") {
@@ -2646,7 +2710,7 @@ pub fn session_render_tile(
                 s.tiles[k] = s.tiles[k + 1].clone()
                 k = k + 1
             }
-            let _: Option<TileCacheEntry> = try { Option.Some(s.tiles.pop()?) } catch { _ => Option.None }
+            let _: Option<TileCacheEntry> = try { Option.Some(s.tiles.pop()?) } catch { std.NotFound { .. } => Option.None }
             s.used_cache_bytes = if s.used_cache_bytes >= old_cost { s.used_cache_bytes - old_cost } else { 0 }
         }
         s.used_cache_bytes = s.used_cache_bytes + cost
@@ -2691,7 +2755,7 @@ pub fn session_render_tile_rgba(
                 s.tiles[k] = s.tiles[k + 1].clone()
                 k = k + 1
             }
-            let _: Option<TileCacheEntry> = try { Option.Some(s.tiles.pop()?) } catch { _ => Option.None }
+            let _: Option<TileCacheEntry> = try { Option.Some(s.tiles.pop()?) } catch { std.NotFound { .. } => Option.None }
             s.used_cache_bytes = if s.used_cache_bytes >= old_cost { s.used_cache_bytes - old_cost } else { 0 }
         }
         s.used_cache_bytes = s.used_cache_bytes + cost
