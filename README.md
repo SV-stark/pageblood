@@ -71,7 +71,7 @@ Package {
     deps: [
         Dep {
             name: "pageblood"
-            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.13.3" }
+            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.14.0" }
         }
     ]
 }

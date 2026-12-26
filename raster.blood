@@ -975,10 +975,35 @@ struct CachedGlyph {
 
 struct GlyphCache {
     entries: Map<u64, CachedGlyph>,
+    streams: AssetCache,
+    images: Map<u64, DecodedImage>,
+    image_count: u64,
 }
 
 fn glyph_cache_new() -> GlyphCache {
-    GlyphCache { entries: Map.new() }
+    GlyphCache {
+        entries: Map.new(),
+        streams: asset_cache_new(16 * 1024 * 1024),
+        images: Map.new(),
+        image_count: 0,
+    }
+}
+
+fn get_stream_bytes_cached(doc: PdfDoc, mut cache: GlyphCache, obj_ref: PdfObj) -> Vec<u8> fails { PdfError } {
+    match obj_ref {
+        PdfObj.Ref(r) => {
+            match asset_cache_get(mut cache.streams, r.num) {
+                Option.Some(hit) => return hit,
+                Option.None => (),
+            }
+            let dec = get_stream_bytes(doc, obj_ref)?
+            if dec.len() <= 4 * 1024 * 1024 {
+                asset_cache_put(mut cache.streams, r.num, dec.clone())
+            }
+            dec
+        },
+        _ => get_stream_bytes(doc, obj_ref)?,
+    }
 }
 
 fn glyph_cache_get_or_load(mut cache: GlyphCache, font_idx: u64, ttf: TtfFont, gid: u64) -> (Vec<Seg>, f64) {
@@ -1989,7 +2014,22 @@ fn execute_xobject(
                         }
                         let filter = dict_get_name(dict, "Filter")
                         let raw_slice = doc.bytes[data_start..(data_start + data_len)]
-                        let img_opt: Option<DecodedImage> = match filter {
+                        let img_key: u64 = match xobj_ref {
+                            PdfObj.Ref(r) => r.num,
+                            _ => 0,
+                        }
+                        let cached_img: Option<DecodedImage> = if img_key > 0 {
+                            match cache.images.lookup(img_key) {
+                                Option.Some(hit) => Option.Some(hit.clone()),
+                                Option.None => Option.None,
+                            }
+                        } else {
+                            Option.None
+                        }
+                        let img_opt: Option<DecodedImage> = if cached_img.is_some() {
+                            cached_img
+                        } else {
+                            let decoded_img: Option<DecodedImage> = match filter {
                             Option.Some(f) => {
                                 if f == "CCITTFaxDecode" || f == "CCF" {
                                     let k_val: i64 = 0
@@ -2078,6 +2118,17 @@ fn execute_xobject(
                                     Option.Some(decode_raw_image(raw_slice, iw, ih, bpc, cs, is_mask))
                                 }
                             },
+                            }
+                            match decoded_img {
+                                Option.Some(di) => {
+                                    if img_key > 0 && cache.image_count < 128 && di.width * di.height <= 4_000_000 {
+                                        cache.images.insert(img_key, di.clone())
+                                        cache.image_count = cache.image_count + 1
+                                    }
+                                    Option.Some(di)
+                                },
+                                Option.None => Option.None,
+                            }
                         }
                         match img_opt {
                             Option.Some(img) => {
@@ -2179,7 +2230,7 @@ fn execute_xobject(
                             _ => (),
                         }
                         let stream_bytes: Vec<u8> = try {
-                            get_stream_bytes(doc, xobj_ref)?
+                            get_stream_bytes_cached(doc, mut cache, xobj_ref)?
                         } catch {
                             PdfError { .. } => return (),
                         }
@@ -3061,6 +3112,13 @@ pub fn session_get_asset(mut s: PdfSession, obj_num: u64) -> Option<Vec<u8>> {
 
 pub fn session_push_display_list(mut s: PdfSession, move dl: DisplayList) {
     s.display_lists.push(dl)
+}
+
+pub fn session_compile_page(mut s: PdfSession, page_index: u64, dpi: f64) -> u64 fails { PdfError } {
+    let dl = compile_page_display_list(s.doc, page_index, dpi)?
+    let idx = s.display_lists.len()
+    s.display_lists.push(dl)
+    idx
 }
 
 pub fn session_replay_display_list(s: PdfSession, idx: u64, mut pm: Pixmap, clip: ClipRect) -> bool {

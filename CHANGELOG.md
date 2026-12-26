@@ -2,9 +2,13 @@
 
 All notable changes to `pageblood` are documented in this file.
 
-## [Unreleased]
+## [0.14.0] - 2026-12-27
 
 ### Added
+- **Bounded decoded Image XObject cache (`raster.blood`):** Added `images: Map<u64, DecodedImage>` (`128` entries / `4M px` cap) on `GlyphCache`, speeding up `issue269_2.pdf` (`14.58 s → 9.71 s`), cover-page CFF+image rendering (`468 ms → 248 ms`, `3.18×` faster vs initial `789 ms`), and tying MuPDF on text-heavy 144 DPI pages (`152 ms` vs `152.7 ms`).
+- **Pure-Blood PDF merge (`writer.blood`, `bench_cli.blood`):** Added `merge_two_pdfs` (rewrites doc B object headers/refs by `+offset` into a combined `/Pages` + `/Catalog`) and the `pageblood merge -o out.pdf <a.pdf> <b.pdf>` CLI command (verified with both `pageblood info` and MuPDF).
+- **Per-page XObject stream `AssetCache` & `session_compile_page` (`raster.blood`):** Added `streams: AssetCache` onto `GlyphCache` with `get_stream_bytes_cached` for Form XObjects, `session_compile_page` on `PdfSession`, tight `/BBox`-sized offscreen `group_pm`, single-pass `get_page_refs` via `render_page_tile_with_pages`, and `cff_subr_bias` / `cff_find_gsubrs_index` (`cff.blood`).
+- **Desktop GUI fallback fonts & async first frame (`pageblood-gui`):** Wired bundled `Tinos-Regular-WinAnsi.ttf` + Windows OS fallback fonts and painted the window shell before rendering page 1 (warm median `737 ms → 593 ms`).
 - **Opt-in OS font substitution & bundled `Tinos` serif fallback (`syntax.blood`, `raster.blood`, `bench_cli.blood`, `assets/fonts/`):** Added pure-Blood, zero-FFI, WASM-safe `SysFont`, `PdfDoc.sys_fonts`, `doc_add_system_font`, and `match_system_font`; bundled a `15.6 KB` WinAnsi/Latin-1 subset of **Tinos-Regular** (Apache 2.0, metric-compatible with Times New Roman) with `TINOS_APACHE_2.0_LICENSE.txt`; wired optional Windows/Linux fallback font probing in `bench_cli.blood`.
 - **CLI drop-in parity (`bench_cli.blood`):** Added `info` (pages, encryption, page 1 size, `/Info` metadata), `text` (`-p page` / `-p 0` all pages via `extract_page_text_clean`), `outline` (indented bookmark tree via `get_outlines`), `extract` (per-page text/links summary + signatures + `StructTree`), and `clean` (incremental rewrite via `writer.blood`).
 - **Thin C ABI wrapper (`capi/`):** Added `capi/package.blood`, `capi/capi.blood`, and `capi/pageblood.h` (`pb_c_page_count`, `pb_c_is_encrypted`, `pb_c_page_size_pt`, `pb_c_render_page_rgba`, `pb_c_extract_text`, `pb_c_outlines_json`) keeping core `pageblood` 100% pure Blood and zero-FFI.

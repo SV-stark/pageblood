@@ -122,6 +122,99 @@ fn pad5_u64(v: u64) -> str {
     out
 }
 
+// Concatenate two valid PDFs into a single PDF using a combined /Pages tree (pure Blood).
+// Renumbers doc B's indirect object headers (`N G obj`) and references (`N G R`) by `offset = doc_a.orig_size`.
+fn rewrite_pdf_refs_and_headers(bytes: [u8], offset: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 256)
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        let b = bytes[i]
+        let prev_ok = i == 0 || is_ws(bytes[i - 1]) || bytes[i - 1] == 91 || bytes[i - 1] == 60 || bytes[i - 1] == 47
+        if prev_ok && is_digit(b) {
+            let num_end = i
+            let num_val: u64 = 0
+            while num_end < n && is_digit(bytes[num_end]) {
+                num_val = num_val * 10 + (bytes[num_end] - 48).to_u64()
+                num_end = num_end + 1
+            }
+            if num_end < n && num_end - i <= 7 && is_ws(bytes[num_end]) {
+                let g_start = skip_ws_comments(bytes, num_end)
+                let g_end = g_start
+                let g_val: u64 = 0
+                while g_end < n && is_digit(bytes[g_end]) {
+                    g_val = g_val * 10 + (bytes[g_end] - 48).to_u64()
+                    g_end = g_end + 1
+                }
+                if g_end > g_start && g_end < n && g_end - g_start <= 5 && is_ws(bytes[g_end]) {
+                    let kw = skip_ws_comments(bytes, g_end)
+                    if num_val > 0 && kw < n && bytes[kw] == 82u8 && (kw + 1 >= n || is_ws(bytes[kw + 1]) || bytes[kw + 1] == 93 || bytes[kw + 1] == 62 || bytes[kw + 1] == 47) {
+                        out.push_bytes(std.bytes.of_str("${num_val + offset} $g_val R"))
+                        i = kw + 1
+                        continue
+                    }
+                    if num_val > 0 && match_keyword(bytes, kw, "obj") {
+                        out.push_bytes(std.bytes.of_str("${num_val + offset} $g_val obj"))
+                        i = kw + 3
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn merge_two_pdfs(doc_a: PdfDoc, doc_b: PdfDoc) -> Vec<u8> fails { PdfError } {
+    let pages_a = get_page_refs(doc_a)?
+    let pages_b = get_page_refs(doc_b)?
+    let offset = match dict_get_int(doc_a.trailer, "Size") {
+        Option.Some(s) => if s > 0 { s.to_u64() } else { doc_a.xref.len() },
+        Option.None => doc_a.xref.len(),
+    }
+    let size_b = match dict_get_int(doc_b.trailer, "Size") {
+        Option.Some(s) => if s > 0 { s.to_u64() } else { doc_b.xref.len() },
+        Option.None => doc_b.xref.len(),
+    }
+    let new_pages_num = offset + size_b + 1
+    let new_root_num = new_pages_num + 1
+    let total_pages = pages_a.len() + pages_b.len()
+    let kids = ""
+    let ia: u64 = 0
+    while ia < pages_a.len() {
+        if ia > 0 { kids.push(" ") }
+        kids.push("${pages_a[ia].num} ${pages_a[ia].gen} R")
+        ia = ia + 1
+    }
+    let ib: u64 = 0
+    while ib < pages_b.len() {
+        if pages_a.len() > 0 || ib > 0 { kids.push(" ") }
+        kids.push("${pages_b[ib].num + offset} ${pages_b[ib].gen} R")
+        ib = ib + 1
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(doc_a.bytes)
+    if doc_a.bytes.len() > 0 && doc_a.bytes[doc_a.bytes.len() - 1] != 10 {
+        out.push_byte(10)
+    }
+    let rewritten_b = rewrite_pdf_refs_and_headers(doc_b.bytes, offset)
+    out.push_bytes(rewritten_b)
+    if rewritten_b.len() > 0 && rewritten_b[rewritten_b.len() - 1] != 10 {
+        out.push_byte(10)
+    }
+    let off_pages = out.len()
+    out.push_bytes(std.bytes.of_str("$new_pages_num 0 obj\n<< /Type /Pages /Kids [$kids] /Count $total_pages >>\nendobj\n"))
+    let off_root = out.len()
+    out.push_bytes(std.bytes.of_str("$new_root_num 0 obj\n<< /Type /Catalog /Pages $new_pages_num 0 R >>\nendobj\n"))
+    let new_size = new_root_num + 1
+    let xref_pos = out.len()
+    out.push_bytes(std.bytes.of_str("xref\n$new_pages_num 2\n${pad10_u64(off_pages)} 00000 n \n${pad10_u64(off_root)} 00000 n \n"))
+    out.push_bytes(std.bytes.of_str("trailer\n<< /Size $new_size /Root $new_root_num 0 R >>\nstartxref\n$xref_pos\n%%EOF\n"))
+    std.bytes.Bytes.into_vec(move out)
+}
+
 pub fn writer_finish(w: IncrementalWriter, orig_bytes: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_bytes(orig_bytes)

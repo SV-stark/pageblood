@@ -129,12 +129,13 @@ pub fn main() needs { std.sys.Host } {
     let mode = "draw"
     let all_pages = false
     let pdf_path = ""
+    let pdf_path_b = ""
     let out_path = "bench_out.png"
     let dpi: f64 = 144.0
     let page_idx: u64 = 0
     let pos_count: u64 = 0
     let i: u64 = 0
-    if args[0] == "info" || args[0] == "text" || args[0] == "outline" || args[0] == "extract" || args[0] == "clean" {
+    if args[0] == "info" || args[0] == "text" || args[0] == "outline" || args[0] == "extract" || args[0] == "clean" || args[0] == "merge" {
         mode = args[0].clone()
         i = 1
     }
@@ -157,7 +158,9 @@ pub fn main() needs { std.sys.Host } {
             i = i + 2
         } else {
             if pos_count == 0 { pdf_path = a }
-            else if pos_count == 1 { out_path = a }
+            else if pos_count == 1 {
+                if mode == "merge" { pdf_path_b = a } else { out_path = a }
+            }
             else if pos_count == 2 {
                 dpi = try { std.num.parse_f64(a)? } catch { std.Malformed { .. } => 144.0 }
             }
@@ -172,6 +175,18 @@ pub fn main() needs { std.sys.Host } {
     try {
         let raw = std.sys.Fs.read(pdf_path)?
         let doc = load_pdf(move raw)?
+        if mode == "merge" {
+            if pdf_path_b == "" {
+                std.sys.Stdio.eprintln("usage: pageblood merge -o <out.pdf> <a.pdf> <b.pdf>")
+                return ()
+            }
+            let raw_b = std.sys.Fs.read(pdf_path_b)?
+            let doc_b = load_pdf(move raw_b)?
+            let merged = merge_two_pdfs(doc, doc_b)?
+            std.sys.Fs.write(out_path, merged)?
+            std.sys.Stdio.eprintln("merged bytes=${merged.len()} -> $out_path")
+            return ()
+        }
         if mode == "info" {
             print_pdf_info(doc)?
             return ()
