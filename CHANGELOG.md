@@ -2,6 +2,15 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Zero-crash `Xero-Team/zpdf` adversarial corpus hardening (`496 / 496` malformed/adversarial PDFs, `0` crashes, `112 PASS`, `383 PDF_ERROR`, `1 TIMEOUT`):**
+  - `parse_xref_stream_at` (`syntax.blood`): validated `/W` widths (`0..=8`), ignored negative `/Size` and `/Index` values, capped `start_num + count` at `500,000`, and bounds-checked `idx < xref.len()` (fixes negative-to-`u64` underflow trap in `GHOSTSCRIPT-695040-0.zip-97.pdf`).
+  - `get_object_depth` / `get_object` (`syntax.blood`): detected self-referential `/ObjStm` entries (`objstm == num`), capped `/ObjStm` nesting depth at `16`, and bounds-checked `data_start`/`data_len`, `/First`, `/N`, and entry offsets (fixes shared stack overflow in `GHOSTSCRIPT-700434-0.pdf` and `PDFIUM-1233-0.pdf`).
+  - `parse_hex_string` (`syntax.blood`): skipped stray non-hex bytes inside `<...>` instead of failing with `invalid hex digit` (eliminates `6× invalid hex digit`).
+  - `render_page_to_pixmap`, `render_page_to_rgba`, and `render_page_tile_impl` (`raster.blood`): rejected zero, negative, or oversized (`> 1,000,000 pt`) page dimensions and clamped scaled pixel dimensions to `1..=4,096` (and tile dimensions to `1..=16,384`; fixes `arena_out_of_memory` in `cairo-10209-1.pdf`).
+
 ## [0.13.3] - 2026-12-26
 
 ### Fixed

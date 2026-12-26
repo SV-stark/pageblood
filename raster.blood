@@ -2621,6 +2621,9 @@ fn render_page_tile_impl(
     tile_h: u64,
     rgba: bool,
 ) -> Pixmap fails { PdfError } {
+    if tile_w == 0 || tile_h == 0 || tile_w > 16384 || tile_h > 16384 {
+        fail PdfError { msg: "invalid page dimensions", at: 0 }
+    }
     let pages = get_page_refs(doc)?
     if page_index >= pages.len() {
         fail PdfError { msg: "page index out of range", at: 0 }
@@ -2804,14 +2807,34 @@ pub fn render_page_tile_to_rgba(
 
 pub fn render_page_to_rgba(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fails { PdfError } {
     let (w_pt, h_pt) = page_size_pt(doc, page_index)?
-    let scale = dpi / 72.0
+    if w_pt <= 0.0 || h_pt <= 0.0 || w_pt > 1_000_000.0 || h_pt > 1_000_000.0 {
+        fail PdfError { msg: "invalid page dimensions", at: 0 }
+    }
+    let eff_dpi = dpi
+    let scale = eff_dpi / 72.0
     let pw = (w_pt * scale + 0.5).to_u64()
     let ph = (h_pt * scale + 0.5).to_u64()
-    render_page_tile_impl(doc, page_index, dpi, 0, 0, pw, ph, true)?
+    let max_side: u64 = 4096
+    if pw > max_side || ph > max_side {
+        let larger = if pw > ph { pw } else { ph }
+        eff_dpi = eff_dpi * (max_side.to_f64() / larger.to_f64())
+        scale = eff_dpi / 72.0
+        pw = (w_pt * scale + 0.5).to_u64()
+        ph = (h_pt * scale + 0.5).to_u64()
+    }
+    if pw > max_side { pw = max_side }
+    if ph > max_side { ph = max_side }
+    if pw == 0 || ph == 0 {
+        fail PdfError { msg: "invalid page dimensions", at: 0 }
+    }
+    render_page_tile_impl(doc, page_index, eff_dpi, 0, 0, pw, ph, true)?
 }
 
 pub fn render_page_to_pixmap(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fails { PdfError } {
     let (w_pt, h_pt) = page_size_pt(doc, page_index)?
+    if w_pt <= 0.0 || h_pt <= 0.0 || w_pt > 1_000_000.0 || h_pt > 1_000_000.0 {
+        fail PdfError { msg: "invalid page dimensions", at: 0 }
+    }
     let eff_dpi = dpi
     let scale = eff_dpi / 72.0
     let pw = (w_pt * scale + 0.5).to_u64()
@@ -2824,6 +2847,11 @@ pub fn render_page_to_pixmap(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap f
         scale = eff_dpi / 72.0
         pw = (w_pt * scale + 0.5).to_u64()
         ph = (h_pt * scale + 0.5).to_u64()
+    }
+    if pw > max_side { pw = max_side }
+    if ph > max_side { ph = max_side }
+    if pw == 0 || ph == 0 {
+        fail PdfError { msg: "invalid page dimensions", at: 0 }
     }
     render_page_tile_to_pixmap(doc, page_index, eff_dpi, 0, 0, pw, ph)?
 }

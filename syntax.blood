@@ -313,7 +313,9 @@ pub fn parse_hex_string(data: [u8], pos: u64) -> (Vec<u8>, u64) fails { PdfError
         } else {
             let v = hex_val(b)
             if v < 0 {
-                fail PdfError { msg: "invalid hex digit", at: p }
+                // Tolerate stray non-hex bytes inside hex strings (matches MuPDF/pdf.js)
+                p = p + 1
+                continue
             }
             if hi < 0 {
                 hi = v
@@ -977,25 +979,27 @@ pub fn parse_xref_stream_at(data: [u8], pos: u64, mut xref: Vec<XRefEntry>) -> V
             match dict_get(dict, "W") {
                 Option.Some(PdfObj.Array(arr)) => {
                     if arr.len() >= 3 {
-                        match arr[0] { PdfObj.Int(x) => w0 = x.to_u64(), _ => () }
-                        match arr[1] { PdfObj.Int(x) => w1 = x.to_u64(), _ => () }
-                        match arr[2] { PdfObj.Int(x) => w2 = x.to_u64(), _ => () }
+                        match arr[0] { PdfObj.Int(x) => if x >= 0 && x <= 8 { w0 = x.to_u64() } else { fail PdfError { msg: "invalid xref /W width", at: pos } }, _ => () }
+                        match arr[1] { PdfObj.Int(x) => if x >= 0 && x <= 8 { w1 = x.to_u64() } else { fail PdfError { msg: "invalid xref /W width", at: pos } }, _ => () }
+                        match arr[2] { PdfObj.Int(x) => if x >= 0 && x <= 8 { w2 = x.to_u64() } else { fail PdfError { msg: "invalid xref /W width", at: pos } }, _ => () }
                     }
                 },
                 _ => fail PdfError { msg: "xref stream missing /W", at: pos },
             }
             let esize = w0 + w1 + w2
             if esize == 0 { fail PdfError { msg: "xref stream zero entry size", at: pos } }
-            let size: u64 = match dict_get_int(dict, "Size") { Option.Some(x) => x.to_u64(), Option.None => 0 }
+            let size: u64 = match dict_get_int(dict, "Size") { Option.Some(x) => if x > 0 { x.to_u64() } else { 0 }, Option.None => 0 }
             let index_pairs: Vec<u64> = []
             match dict_get(dict, "Index") {
                 Option.Some(PdfObj.Array(arr)) => {
                     let i: u64 = 0
                     while i + 1 < arr.len() {
-                        let a: u64 = match arr[i] { PdfObj.Int(x) => x.to_u64(), _ => 0 }
-                        let b: u64 = match arr[i + 1] { PdfObj.Int(x) => x.to_u64(), _ => 0 }
-                        index_pairs.push(a)
-                        index_pairs.push(b)
+                        let a: i64 = match arr[i] { PdfObj.Int(x) => x, _ => 0 }
+                        let b: i64 = match arr[i + 1] { PdfObj.Int(x) => x, _ => 0 }
+                        if a >= 0 && b > 0 {
+                            index_pairs.push(a.to_u64())
+                            index_pairs.push(b.to_u64())
+                        }
                         i = i + 2
                     }
                 },
@@ -1009,22 +1013,29 @@ pub fn parse_xref_stream_at(data: [u8], pos: u64, mut xref: Vec<XRefEntry>) -> V
             while pi + 1 < index_pairs.len() {
                 let start_num = index_pairs[pi]
                 let count = index_pairs[pi + 1]
-                ensure_xref_len(mut xref, start_num + count)
+                if start_num >= 500000 || count == 0 {
+                    pi = pi + 2
+                    continue
+                }
+                let eff_count = if count > 500000 - start_num { 500000 - start_num } else { count }
+                ensure_xref_len(mut xref, start_num + eff_count)
                 let i: u64 = 0
-                while i < count && rpos + esize <= raw.len() {
+                while i < eff_count && rpos + esize <= raw.len() {
                     let typ: u64 = if w0 == 0 { 1 } else { read_be_u64(raw, rpos, w0) }
                     let f1: u64 = if w1 == 0 { 0 } else { read_be_u64(raw, rpos + w0, w1) }
                     let f2: u64 = if w2 == 0 { 0 } else { read_be_u64(raw, rpos + w0 + w1, w2) }
                     let idx = start_num + i
-                    match xref[idx] {
-                        XRefEntry.Free => {
-                            if typ == 1 {
-                                xref[idx] = XRefEntry.InUse { offset: f1, gen: f2 }
-                            } else if typ == 2 {
-                                xref[idx] = XRefEntry.Compressed { objstm: f1, index: f2 }
-                            }
-                        },
-                        _ => (),
+                    if idx < xref.len() {
+                        match xref[idx] {
+                            XRefEntry.Free => {
+                                if typ == 1 {
+                                    xref[idx] = XRefEntry.InUse { offset: f1, gen: f2 }
+                                } else if typ == 2 {
+                                    xref[idx] = XRefEntry.Compressed { objstm: f1, index: f2 }
+                                }
+                            },
+                            _ => (),
+                        }
                     }
                     rpos = rpos + esize
                     i = i + 1
@@ -1156,7 +1167,10 @@ pub fn load_pdf(move bytes: Vec<u8>) -> PdfDoc fails { PdfError } {
     }
 }
 
-pub fn get_object(doc: PdfDoc, num: u64) -> PdfObj fails { PdfError } {
+fn get_object_depth(doc: PdfDoc, num: u64, depth: u64) -> PdfObj fails { PdfError } {
+    if depth > 16 {
+        fail PdfError { msg: "ObjStm nesting too deep", at: num }
+    }
     if num >= doc.xref.len() {
         // ISO 32000-1 §7.3.10: unresolved indirect reference evaluates to null
         return PdfObj.Null
@@ -1171,11 +1185,22 @@ pub fn get_object(doc: PdfDoc, num: u64) -> PdfObj fails { PdfError } {
             return obj
         },
         XRefEntry.Compressed { objstm, index } => {
-            let stm_obj = get_object(doc, objstm)?
+            if objstm == num {
+                fail PdfError { msg: "self-referential ObjStm", at: num }
+            }
+            let stm_obj = get_object_depth(doc, objstm, depth + 1)?
             match stm_obj {
                 PdfObj.Stream { dict, data_start, data_len } => {
-                    let first: u64 = match dict_get_int(dict, "First") { Option.Some(x) => x.to_u64(), Option.None => fail PdfError { msg: "ObjStm missing /First", at: 0 } }
-                    let n_objs: u64 = match dict_get_int(dict, "N") { Option.Some(x) => x.to_u64(), Option.None => fail PdfError { msg: "ObjStm missing /N", at: 0 } }
+                    if data_start > doc.bytes.len() || data_len > doc.bytes.len() - data_start {
+                        fail PdfError { msg: "ObjStm stream out of bounds", at: objstm }
+                    }
+                    let first_i = match dict_get_int(dict, "First") { Option.Some(x) => x, Option.None => fail PdfError { msg: "ObjStm missing /First", at: 0 } }
+                    let n_objs_i = match dict_get_int(dict, "N") { Option.Some(x) => x, Option.None => fail PdfError { msg: "ObjStm missing /N", at: 0 } }
+                    if first_i < 0 || n_objs_i < 0 {
+                        fail PdfError { msg: "ObjStm invalid /First or /N", at: objstm }
+                    }
+                    let first: u64 = first_i.to_u64()
+                    let n_objs: u64 = n_objs_i.to_u64()
                     let raw = if dict_get(doc.trailer, "Encrypt").is_some() {
                         let dec_opt: Option<Vec<u8>> = try {
                             let sh_opt = parse_security_handler(doc, doc.password)?
@@ -1204,11 +1229,17 @@ pub fn get_object(doc: PdfDoc, num: u64) -> PdfObj fails { PdfError } {
                         let (_, p1) = parse_number(raw, skip_ws_comments(raw, hp))?
                         let (off_obj, p2) = parse_number(raw, skip_ws_comments(raw, p1))?
                         if i == index {
-                            match off_obj { PdfObj.Int(o) => target_off = o.to_u64(), _ => () }
+                            match off_obj {
+                                PdfObj.Int(o) => if o >= 0 { target_off = o.to_u64() },
+                                _ => (),
+                            }
                             break
                         }
                         hp = p2
                         i = i + 1
+                    }
+                    if first >= raw.len() || target_off >= raw.len() - first {
+                        fail PdfError { msg: "ObjStm entry out of bounds", at: objstm }
                     }
                     let (val, _) = parse_obj(raw, first + target_off, 0)?
                     return val
@@ -1217,6 +1248,10 @@ pub fn get_object(doc: PdfDoc, num: u64) -> PdfObj fails { PdfError } {
             }
         },
     }
+}
+
+pub fn get_object(doc: PdfDoc, num: u64) -> PdfObj fails { PdfError } {
+    get_object_depth(doc, num, 0)?
 }
 
 pub fn resolve(doc: PdfDoc, obj: PdfObj) -> PdfObj fails { PdfError } {
