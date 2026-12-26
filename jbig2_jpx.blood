@@ -103,6 +103,21 @@ pub fn decode_jbig2_image(input: [u8], globals: [u8], width: u64, height: u64) -
                     let payload = input[hdr_end..input.len()]
                     return Option.Some(decode_ccitt_g4(payload, use_w, use_h, true))
                 }
+            } else {
+                // Arithmetic generic region (ISO/IEC 14492 §6.2.5)
+                let template = (gflags >> 1) & 0x03
+                let tpgdon = (gflags & 0x08) != 0
+                let at_bytes: u64 = if template == 0 { 8 } else { 2 }
+                let hdr_end = off + 18 + at_bytes
+                if hdr_end <= input.len() && use_w > 0 && use_h > 0 {
+                    let payload = input[hdr_end..input.len()]
+                    let bitmap = decode_jbig2_generic_arith(payload, use_w, use_h, template, tpgdon)
+                    return Option.Some(DecodedImage {
+                        width: use_w,
+                        height: use_h,
+                        data: ImgData.Mono1Bit(bitmap),
+                    })
+                }
             }
         }
         i = i + 1
@@ -273,6 +288,400 @@ pub fn jpx_idwt_53_1d(mut s: Vec<i64>) {
     }
     i = 0
     while i < n { s[i] = out[i]; i = i + 1 }
+}
+
+// Full ITU-T T.88 / ISO/IEC 14492 Annex E stateful MQ arithmetic decoder.
+pub struct MqContext {
+    pub state: u8,
+    pub mps: u8,
+}
+
+pub fn mq_context_new() -> MqContext {
+    MqContext { state: 0, mps: 0 }
+}
+
+fn mq_nmps(state: u64) -> u8 {
+    let tbl: [u8; 47] = [
+        1, 2, 3, 4, 5, 38, 7, 8, 9, 10, 11, 12, 13, 29, 15, 16,
+        17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+        33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 45, 46,
+    ]
+    if state < 47 { tbl[state] } else { 46 }
+}
+
+fn mq_nlps(state: u64) -> u8 {
+    let tbl: [u8; 47] = [
+        1, 6, 9, 12, 29, 33, 6, 14, 14, 14, 17, 18, 20, 21, 14, 14,
+        15, 16, 17, 18, 19, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+        30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 46,
+    ]
+    if state < 47 { tbl[state] } else { 46 }
+}
+
+fn mq_switch(state: u64) -> bool {
+    // States where LPS exchange flips the MPS polarity (Annex E, Table E.1).
+    state == 0 || state == 6 || state == 14
+}
+
+pub fn mq_decode_cx(mut mq: MqDecoder, mut cx: MqContext) -> u8 {
+    let st = cx.state.to_u64()
+    let qe = mq_qe(st)
+    mq.a = if mq.a >= qe { mq.a - qe } else { 0 }
+    let d: u8 = 0
+    if (mq.c >> 16) < qe {
+        // LPS exchange path (Figure E.17)
+        if mq.a < qe {
+            mq.a = qe
+            d = cx.mps
+            cx.state = mq_nmps(st)
+        } else {
+            mq.a = qe
+            d = cx.mps ^ 1
+            if mq_switch(st) { cx.mps = cx.mps ^ 1 }
+            cx.state = mq_nlps(st)
+        }
+        while mq.a < 0x8000 {
+            if mq.ct == 0 { mq_byte_in(mut mq) }
+            mq.a = mq.a << 1
+            mq.c = mq.c << 1
+            mq.ct = mq.ct - 1
+        }
+    } else {
+        // MPS exchange path (Figure E.16)
+        mq.c = mq.c - (qe << 16)
+        if (mq.a & 0x8000) == 0 {
+            if mq.a < qe {
+                d = cx.mps ^ 1
+                if mq_switch(st) { cx.mps = cx.mps ^ 1 }
+                cx.state = mq_nlps(st)
+            } else {
+                d = cx.mps
+                cx.state = mq_nmps(st)
+            }
+            while mq.a < 0x8000 {
+                if mq.ct == 0 { mq_byte_in(mut mq) }
+                mq.a = mq.a << 1
+                mq.c = mq.c << 1
+                mq.ct = mq.ct - 1
+            }
+        } else {
+            d = cx.mps
+        }
+    }
+    d
+}
+
+fn jb_get_pixel(bmp: [u8], stride: u64, w: u64, h: u64, x: i64, y: i64) -> u64 {
+    if x < 0 || y < 0 || x.to_u64() >= w || y.to_u64() >= h { return 0 }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    let idx = uy * stride + (ux >> 3)
+    if idx >= bmp.len() { return 0 }
+    let shift = 7 - (ux & 7)
+    ((bmp[idx].to_u64() >> shift) & 1)
+}
+
+fn jb_set_pixel(mut bmp: Vec<u8>, stride: u64, x: u64, y: u64, val: u8) {
+    let idx = y * stride + (x >> 3)
+    if idx >= bmp.len() { return () }
+    let mask: u8 = (1u8 << (7 - (x & 7)).to_u8())
+    if val != 0 {
+        bmp[idx] = bmp[idx] | mask
+    } else {
+        bmp[idx] = bmp[idx] & (mask ^ 0xFF)
+    }
+}
+
+fn jb_generic_cx(bmp: [u8], stride: u64, w: u64, h: u64, x: i64, y: i64, template: u8) -> u64 {
+    if template == 0 {
+        // 16-pixel Template 0 (ISO/IEC 14492 §6.2.5.3, Figure 1)
+        let c = jb_get_pixel(bmp, stride, w, h, x - 1, y)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 2, y) << 1)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 3, y) << 2)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 4, y) << 3)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 2, y - 1) << 4)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 1, y - 1) << 5)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x, y - 1) << 6)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 1, y - 1) << 7)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 2, y - 1) << 8)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 3, y - 1) << 9)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 2, y - 2) << 10)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 1, y - 2) << 11)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x, y - 2) << 12)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 1, y - 2) << 13)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 2, y - 2) << 14)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 3, y - 1) << 15)
+        return c
+    } else if template == 1 {
+        // 13-pixel Template 1
+        let c = jb_get_pixel(bmp, stride, w, h, x - 1, y)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 2, y) << 1)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 3, y) << 2)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 2, y - 1) << 3)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 1, y - 1) << 4)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x, y - 1) << 5)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 1, y - 1) << 6)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 2, y - 1) << 7)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 2, y - 2) << 8)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 1, y - 2) << 9)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x, y - 2) << 10)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 1, y - 2) << 11)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 3, y - 1) << 12)
+        return c
+    } else if template == 2 {
+        // 10-pixel Template 2
+        let c = jb_get_pixel(bmp, stride, w, h, x - 1, y)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 2, y) << 1)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 1, y - 1) << 2)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x, y - 1) << 3)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 1, y - 1) << 4)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 2, y - 1) << 5)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 1, y - 2) << 6)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x, y - 2) << 7)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x - 1, y - 2) << 8)
+        c = c | (jb_get_pixel(bmp, stride, w, h, x + 2, y - 1) << 9)
+        return c
+    }
+    // 10-pixel Template 3
+    let c = jb_get_pixel(bmp, stride, w, h, x - 1, y)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x - 2, y) << 1)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x - 3, y) << 2)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x - 4, y) << 3)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x + 1, y - 1) << 4)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x, y - 1) << 5)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x - 1, y - 1) << 6)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x - 2, y - 1) << 7)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x - 3, y - 1) << 8)
+    c = c | (jb_get_pixel(bmp, stride, w, h, x + 2, y - 1) << 9)
+    c
+}
+
+// Decodes a JBIG2 arithmetic-coded generic region into a 1-bpp MSB-first packed bitmap.
+pub fn decode_jbig2_generic_arith(data: [u8], width: u64, height: u64, template: u8, tpgdon: bool) -> Vec<u8> {
+    let stride = (width + 7) / 8
+    let bmp: Vec<u8> = Vec.with_capacity<u8>(stride * height)
+    let bi: u64 = 0
+    while bi < stride * height { bmp.push(0); bi = bi + 1 }
+    if width == 0 || height == 0 { return bmp }
+
+    let n_cx: u64 = if template == 0 { 65536 } else if template == 1 { 8192 } else { 1024 }
+    let ctxs: Vec<MqContext> = Vec.with_capacity<MqContext>(n_cx)
+    let ci: u64 = 0
+    while ci < n_cx { ctxs.push(mq_context_new()); ci = ci + 1 }
+
+    // Standard TPGDON fixed context index per template (ISO/IEC 14492 §6.2.5.7)
+    let sltp_cx: u64 = if template == 0 { 0x9B25 } else if template == 1 { 0x0795 } else if template == 2 { 0x00E5 } else { 0x0195 }
+    let mq = mq_new(data)
+    let ltp: u8 = 0
+    let y: u64 = 0
+    while y < height {
+        if tpgdon {
+            let bit = mq_decode_cx(mut mq, mut ctxs[sltp_cx])
+            ltp = ltp ^ bit
+        }
+        if ltp != 0 && y > 0 {
+            let bx: u64 = 0
+            while bx < stride {
+                bmp[y * stride + bx] = bmp[(y - 1) * stride + bx]
+                bx = bx + 1
+            }
+        } else {
+            let x: u64 = 0
+            while x < width {
+                let cx_idx = jb_generic_cx(bmp, stride, width, height, x.to_i64(), y.to_i64(), template)
+                let p = mq_decode_cx(mut mq, mut ctxs[cx_idx])
+                jb_set_pixel(mut bmp, stride, x, y, p)
+                x = x + 1
+            }
+        }
+        y = y + 1
+    }
+    bmp
+}
+
+// JPEG 2000 Reversible Color Transform (RCT, ITU-T T.800 Annex G.2.1).
+pub fn jpx_rct_inverse(y: i64, u: i64, v: i64) -> (i64, i64, i64) {
+    let g = y - ((u + v) >> 2)
+    let r = v + g
+    let b = u + g
+    (r, g, b)
+}
+
+// JPEG 2000 Irreversible Color Transform (ICT, ITU-T T.800 Annex G.2.2).
+pub fn jpx_ict_inverse(y: f64, cb: f64, cr: f64) -> (f64, f64, f64) {
+    let r = y + 1.402 * cr
+    let g = y - 0.344136 * cb - 0.714136 * cr
+    let b = y + 1.772 * cb
+    (r, g, b)
+}
+
+// JPEG 2000 CDF 9/7 irreversible inverse discrete wavelet transform (1D lifting).
+pub fn jpx_idwt_97_1d(mut s: Vec<f64>) {
+    let n = s.len()
+    if n < 2 { return () }
+    let half = (n + 1) / 2
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    let i: u64 = 0
+    while i < n { out.push(0.0); i = i + 1 }
+    let k: u64 = 0
+    while k < half {
+        out[2 * k] = s[k] / 1.230174104914
+        k = k + 1
+    }
+    k = 0
+    while half + k < n {
+        out[2 * k + 1] = s[half + k] * 1.230174104914
+        k = k + 1
+    }
+    // Step 1: update even with delta = -0.443506852043971
+    let delta: f64 = -0.443506852043971
+    i = 0
+    while i < n {
+        let dl = if i > 0 { out[i - 1] } else if n > 1 { out[1] } else { 0.0 }
+        let dr = if i + 1 < n { out[i + 1] } else { dl }
+        out[i] = out[i] + delta * (dl + dr)
+        i = i + 2
+    }
+    // Step 2: predict odd with gamma = -0.882911075530934
+    let gamma: f64 = -0.882911075530934
+    i = 1
+    while i < n {
+        let sl = out[i - 1]
+        let sr = if i + 1 < n { out[i + 1] } else { sl }
+        out[i] = out[i] + gamma * (sl + sr)
+        i = i + 2
+    }
+    // Step 3: update even with beta = 0.052980118572961
+    let beta: f64 = 0.052980118572961
+    i = 0
+    while i < n {
+        let dl = if i > 0 { out[i - 1] } else if n > 1 { out[1] } else { 0.0 }
+        let dr = if i + 1 < n { out[i + 1] } else { dl }
+        out[i] = out[i] + beta * (dl + dr)
+        i = i + 2
+    }
+    // Step 4: predict odd with alpha = 1.586134342059924
+    let alpha: f64 = 1.586134342059924
+    i = 1
+    while i < n {
+        let sl = out[i - 1]
+        let sr = if i + 1 < n { out[i + 1] } else { sl }
+        out[i] = out[i] + alpha * (sl + sr)
+        i = i + 2
+    }
+    i = 0
+    while i < n { s[i] = out[i]; i = i + 1 }
+}
+
+// JPEG 2000 EBCOT Tier-1 code-block bitplane decoder (ISO/IEC 15444-1 Annex D).
+// Uses the stateful MQ decoder across significance propagation, magnitude refinement,
+// and cleanup passes to reconstruct signed quantized wavelet coefficients.
+pub fn jpx_ebcot_decode_block(data: [u8], width: u64, height: u64, num_bitplanes: u64) -> Vec<i64> {
+    let total = width * height
+    let coeffs: Vec<i64> = Vec.with_capacity<i64>(total)
+    let sig: Vec<u8> = Vec.with_capacity<u8>(total)
+    let sign: Vec<u8> = Vec.with_capacity<u8>(total)
+    let refined: Vec<u8> = Vec.with_capacity<u8>(total)
+    let visited: Vec<u8> = Vec.with_capacity<u8>(total)
+    let i: u64 = 0
+    while i < total {
+        coeffs.push(0)
+        sig.push(0)
+        sign.push(0)
+        refined.push(0)
+        visited.push(0)
+        i = i + 1
+    }
+    if width == 0 || height == 0 || num_bitplanes == 0 { return coeffs }
+
+    // 19 EBCOT MQ contexts: 0..8 ZC, 9..13 SC, 14..16 MR, 17 RLC, 18 UNI
+    let ctxs: Vec<MqContext> = Vec.with_capacity<MqContext>(19)
+    let ci: u64 = 0
+    while ci < 19 { ctxs.push(mq_context_new()); ci = ci + 1 }
+    // Uniform context (18) starts at state 46 per Table D.7
+    ctxs[18].state = 46
+    ctxs[17].state = 3
+    ctxs[0].state = 4
+
+    let mq = mq_new(data)
+    let bp: u64 = num_bitplanes
+    let first_bp = true
+    while bp > 0 {
+        bp = bp - 1
+        let bit_val: i64 = (1i64 << bp.to_i64())
+        let vi: u64 = 0
+        while vi < total { visited[vi] = 0; vi = vi + 1 }
+
+        if !first_bp {
+            // Pass 1: Significance Propagation
+            let y: u64 = 0
+            while y < height {
+                let x: u64 = 0
+                while x < width {
+                    let idx = y * width + x
+                    if sig[idx] == 0 {
+                        let nbrs: u64 = 0
+                        if x > 0 && sig[idx - 1] != 0 { nbrs = nbrs + 1 }
+                        if x + 1 < width && sig[idx + 1] != 0 { nbrs = nbrs + 1 }
+                        if y > 0 && sig[idx - width] != 0 { nbrs = nbrs + 1 }
+                        if y + 1 < height && sig[idx + width] != 0 { nbrs = nbrs + 1 }
+                        if nbrs > 0 {
+                            visited[idx] = 1
+                            let zc_cx: u64 = if nbrs >= 8 { 8 } else { nbrs }
+                            if mq_decode_cx(mut mq, mut ctxs[zc_cx]) != 0 {
+                                sig[idx] = 1
+                                sign[idx] = mq_decode_cx(mut mq, mut ctxs[9])
+                                coeffs[idx] = bit_val
+                            }
+                        }
+                    }
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            // Pass 2: Magnitude Refinement
+            y = 0
+            while y < height {
+                let x: u64 = 0
+                while x < width {
+                    let idx = y * width + x
+                    if sig[idx] != 0 && visited[idx] == 0 {
+                        let mr_cx: u64 = if refined[idx] != 0 { 16 } else { 14 }
+                        if mq_decode_cx(mut mq, mut ctxs[mr_cx]) != 0 {
+                            coeffs[idx] = coeffs[idx] | bit_val
+                        }
+                        refined[idx] = 1
+                    }
+                    x = x + 1
+                }
+                y = y + 1
+            }
+        }
+        // Pass 3: Cleanup
+        let y: u64 = 0
+        while y < height {
+            let x: u64 = 0
+            while x < width {
+                let idx = y * width + x
+                if sig[idx] == 0 && visited[idx] == 0 {
+                    if mq_decode_cx(mut mq, mut ctxs[0]) != 0 {
+                        sig[idx] = 1
+                        sign[idx] = mq_decode_cx(mut mq, mut ctxs[9])
+                        coeffs[idx] = bit_val
+                    }
+                }
+                x = x + 1
+            }
+            y = y + 1
+        }
+        first_bp = false
+    }
+    i = 0
+    while i < total {
+        if sign[i] != 0 { coeffs[i] = -coeffs[i] }
+        i = i + 1
+    }
+    coeffs
 }
 
 // 2D separable 5-3 reversible inverse discrete wavelet transform (JPEG 2000).

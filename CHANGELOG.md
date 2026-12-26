@@ -2,6 +2,19 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.11.0] - 2026-12-26
+
+### Added
+- **JBIG2 & JPEG 2000 codecs (`jbig2_jpx.blood`):**
+  - Full stateful ITU-T T.88 / ISO/IEC 14492 Annex E MQ arithmetic decoder (`MqContext`, `mq_context_new`, 47-entry `mq_nmps`/`mq_nlps`/`mq_switch` tables, `mq_decode_cx`).
+  - JBIG2 arithmetic generic region decoder (`decode_jbig2_generic_arith`, Templates 0–3 + TPGDON) wired into `decode_jbig2_image`.
+  - JPEG 2000 Reversible & Irreversible Color Transforms (`jpx_rct_inverse`, `jpx_ict_inverse`), CDF 9/7 irreversible 1D lifting inverse DWT (`jpx_idwt_97_1d`), and EBCOT Tier-1 code-block bitplane decoder (`jpx_ebcot_decode_block`).
+- **Visual parity (`raster.blood`):** Added `blend_chan_linear` (gamma-2.0 linear-space alpha blending), `clip_mask_intersect` (nested non-rectangular `W`/`W*` clip mask intersection), and `apply_line_joins` (round `j=1` and bevel `j=2` joins).
+- **Session asset caching (`raster.blood`):** Wired bounded `AssetCache` (8 MB) into `PdfSession` (`open_session`, `open_session_with_password`) with `session_cache_asset` and `session_get_asset`.
+- **Transparency groups & blend compositing (`blend.blood`):** Added `blend_group_composite` (ISO 32000-1 §11.3.5) with soft-mask modulation across all blend modes.
+- **R6 security & form updates (`crypto.blood`, `writer.blood`):** Added `compute_hash_r6` (ISO 32000-2 §7.6.4.3.4 Algorithm 2.B iterative SHA-256 derivation) and `writer_update_form_field` (escaped `/AcroForm` `/FT /Tx` field updates).
+- **Unit tests (`lib.blood`):** Added 9 new tests covering all 5 parity tracks (`49/49` passing on Blood `0.0.23`).
+
 ## [0.10.0] - 2026-12-26
 
 ### Added

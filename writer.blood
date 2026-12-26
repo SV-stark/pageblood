@@ -42,6 +42,28 @@ pub fn writer_put_obj(mut w: IncrementalWriter, num: u64, gen: u64, body_str: st
     })
 }
 
+fn pdf_escape_lit(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 92u8 { out.push("\\\\") }
+        else if b == 40u8 { out.push("\\(") }
+        else if b == 41u8 { out.push("\\)") }
+        else { out.push_char(std.text.Char(b.to_u32())) }
+        i = i + 1
+    }
+    out
+}
+
+// Queue an updated AcroForm text field dictionary (/FT /Tx /T (...) /V (...)).
+pub fn writer_update_form_field(mut w: IncrementalWriter, num: u64, gen: u64, name: str, value: str) {
+    let en = pdf_escape_lit(name)
+    let ev = pdf_escape_lit(value)
+    writer_put_obj(mut w, num, gen, "<< /Type /Annot /Subtype /Widget /FT /Tx /T ($en) /V ($ev) >>")
+}
+
 fn pad10_u64(v: u64) -> str {
     let s = "$v"
     let out = ""

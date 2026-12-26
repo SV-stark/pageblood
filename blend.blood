@@ -185,3 +185,22 @@ pub fn apply_blend_mode(mode: BlendMode, dr: f64, dg: f64, db: f64, sr: f64, sg:
         BlendMode.Luminosity => bm_set_lum(dr, dg, db, bm_lum(sr, sg, sb)),
     }
 }
+
+// ISO 32000-1 §11.3.5 transparency group / /SMask compositing.
+// Returns premultiplied-free (r, g, b, alpha) after applying blend mode and soft mask.
+pub fn blend_group_composite(
+    mode: BlendMode,
+    dr: f64, dg: f64, db: f64, da: f64,
+    sr: f64, sg: f64, sb: f64, sa: f64,
+    smask_alpha: f64,
+) -> (f64, f64, f64, f64) {
+    let eff_sa = sa * smask_alpha
+    if eff_sa <= 0.0 { return (dr, dg, db, da) }
+    let (br, bg, bb) = apply_blend_mode(mode, dr, dg, db, sr, sg, sb)
+    let out_a = da + eff_sa - da * eff_sa
+    if out_a <= 0.000001 { return (0.0, 0.0, 0.0, 0.0) }
+    let r = ((1.0 - eff_sa) * da * dr + (1.0 - da) * eff_sa * sr + da * eff_sa * br) / out_a
+    let g = ((1.0 - eff_sa) * da * dg + (1.0 - da) * eff_sa * sg + da * eff_sa * bg) / out_a
+    let b = ((1.0 - eff_sa) * da * db + (1.0 - da) * eff_sa * sb + da * eff_sa * bb) / out_a
+    (r, g, b, out_a)
+}

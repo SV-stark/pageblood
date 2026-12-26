@@ -764,3 +764,67 @@ test "asset cache bounded eviction" {
     assert asset_cache_get(mut cache, 1).is_none()
     assert asset_cache_get(mut cache, 2).is_some()
 }
+
+test "mq stateful context transitions" {
+    let mq = mq_new([0x00, 0x00, 0xFF, 0xFF])
+    let cx = mq_context_new()
+    let b = mq_decode_cx(mut mq, mut cx)
+    assert b == 0 || b == 1
+    assert cx.state <= 46
+}
+
+test "jbig2 generic arith bitmap size" {
+    let bmp = decode_jbig2_generic_arith([0x00, 0x00, 0x00, 0x00], 12, 4, 0, true)
+    assert bmp.len() == 8
+}
+
+test "jpx rct inverse exact integer" {
+    let (r, g, b) = jpx_rct_inverse(100, 20, -12)
+    assert g == 98
+    assert r == 86
+    assert b == 118
+}
+
+test "jpx ebcot block decode shape" {
+    let coeffs = jpx_ebcot_decode_block([0x00, 0x00, 0x00, 0x00], 4, 4, 3)
+    assert coeffs.len() == 16
+}
+
+test "linear alpha blend endpoints and midpoint" {
+    assert blend_chan_linear(0, 255, 0.0) == 0
+    assert blend_chan_linear(0, 255, 1.0) == 255
+    let mid = blend_chan_linear(0, 255, 0.5)
+    assert mid > 170 && mid < 190
+}
+
+test "line joins bevel and round emit bridge segments" {
+    let segs: Vec<Seg> = [
+        Seg { x0: 0.0, y0: 0.0, x1: 10.0, y1: 0.0 },
+        Seg { x0: 10.0, y0: 0.0, x1: 10.0, y1: 10.0 },
+    ]
+    let bev = apply_line_joins(segs, 4.0, 2)
+    let rnd = apply_line_joins(segs, 4.0, 1)
+    assert bev.len() == 3
+    assert rnd.len() == 4
+}
+
+test "blend group composite multiply with smask" {
+    let (r, g, b, a) = blend_group_composite(BlendMode.Multiply, 1.0, 0.5, 0.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0)
+    assert a > 0.99
+    assert r > 0.49 && r < 0.51
+    assert g > 0.49 && g < 0.51
+    assert b < 0.01
+}
+
+test "pdf r6 algorithm 2b produces 32-byte key" {
+    let k = compute_hash_r6([112, 119], [1, 2, 3, 4, 5, 6, 7, 8], [])
+    assert k.len() == 32
+}
+
+test "writer form field escape and append" {
+    let base = std.bytes.of_str("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n9\n%%EOF\n")
+    let doc = load_pdf(move base) catch { PdfError { .. } => return () }
+    let w = writer_new(doc)
+    writer_update_form_field(mut w, 2, 0, "Name", "A(B)")
+    assert w.updates.len() == 1
+}

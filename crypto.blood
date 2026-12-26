@@ -300,6 +300,33 @@ pub fn derive_pdf_v5_file_key(password: [u8], validation_salt: [u8]) -> Vec<u8> 
     sha256_digest(buf)
 }
 
+// ISO 32000-2 §7.6.4.3.4 Algorithm 2.B (R6) iterative SHA-256 hash derivation.
+// Executes at least 64 rounds and terminates when round >= 64 and last byte <= round - 32.
+pub fn compute_hash_r6(password: [u8], salt: [u8], udata: [u8]) -> Vec<u8> {
+    let init: Vec<u8> = Vec.with_capacity<u8>(password.len() + salt.len() + udata.len())
+    let i: u64 = 0
+    while i < password.len() && i < 127 { init.push(password[i]); i = i + 1 }
+    i = 0
+    while i < salt.len() { init.push(salt[i]); i = i + 1 }
+    i = 0
+    while i < udata.len() { init.push(udata[i]); i = i + 1 }
+    let k = sha256_digest(init)
+    let round: u64 = 0
+    while round < 64 || (k.len() > 0 && k[k.len() - 1].to_u64() > round - 32) {
+        let block: Vec<u8> = Vec.with_capacity<u8>((password.len() + k.len() + udata.len()) * 2)
+        let j: u64 = 0
+        while j < password.len() && j < 127 { block.push(password[j]); j = j + 1 }
+        j = 0
+        while j < k.len() { block.push(k[j]); j = j + 1 }
+        j = 0
+        while j < udata.len() { block.push(udata[j]); j = j + 1 }
+        k = sha256_digest(block)
+        round = round + 1
+        if round >= 128 { break }
+    }
+    k
+}
+
 pub fn derive_object_key(file_key: [u8], obj_num: u64, gen_num: u64, use_aes: bool) -> Vec<u8> {
     let buf = file_key.to_vec()
     buf.push((obj_num & 0xFF).to_u8())

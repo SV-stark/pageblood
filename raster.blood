@@ -784,6 +784,79 @@ pub fn asset_cache_put(mut cache: AssetCache, obj_num: u64, move bytes: Vec<u8>)
     cache.entries.push(AssetCacheEntry { obj_num: obj_num, bytes: bytes })
 }
 
+// Linear-space (gamma 2.0) alpha blending for crisp AA glyph/vector coverage.
+pub fn blend_chan_linear(dst: u8, src: u8, alpha: f64) -> u8 {
+    if alpha <= 0.0 { return dst }
+    if alpha >= 1.0 { return src }
+    let d = dst.to_f64() / 255.0
+    let s = src.to_f64() / 255.0
+    let lin = d * d * (1.0 - alpha) + s * s * alpha
+    let v = approx_sqrt(if lin < 0.0 { 0.0 } else { lin }) * 255.0 + 0.5
+    if v < 0.0 { 0u8 } else if v > 255.0 { 255u8 } else { v.to_u8() }
+}
+
+// Intersect two non-rectangular coverage clip masks (nested W / W* paths).
+pub fn clip_mask_intersect(a: ClipMask, b: ClipMask) -> ClipMask {
+    let w = if a.width < b.width { a.width } else { b.width }
+    let h = if a.height < b.height { a.height } else { b.height }
+    let out: Vec<u8> = Vec.with_capacity<u8>(w * h)
+    let y: u64 = 0
+    while y < h {
+        let x: u64 = 0
+        while x < w {
+            let ca = a.alpha[y * a.width + x].to_u64()
+            let cb = b.alpha[y * b.width + x].to_u64()
+            out.push(((ca * cb + 127) / 255).to_u8())
+            x = x + 1
+        }
+        y = y + 1
+    }
+    ClipMask { width: w, height: h, alpha: out }
+}
+
+// Apply PDF line join geometry between consecutive connected segments (j=1 round, j=2 bevel).
+pub fn apply_line_joins(segs: [Seg], width_px: f64, line_join: i64) -> Vec<Seg> {
+    if (line_join != 1 && line_join != 2) || segs.len() < 2 { return segs.to_vec() }
+    let hw = if width_px < 0.5 { 0.25 } else { width_px * 0.5 }
+    let out = segs.to_vec()
+    let i: u64 = 0
+    while i + 1 < segs.len() {
+        let a = segs[i]
+        let b = segs[i + 1]
+        let dx = a.x1 - b.x0
+        let dy = a.y1 - b.y0
+        if dx * dx + dy * dy < 0.25 {
+            let ax = a.x1 - a.x0
+            let ay = a.y1 - a.y0
+            let bx = b.x1 - b.x0
+            let by = b.y1 - b.y0
+            let al = approx_sqrt(ax * ax + ay * ay)
+            let bl = approx_sqrt(bx * bx + by * by)
+            if al > 0.001 && bl > 0.001 {
+                let nax = -ay / al * hw
+                let nay = ax / al * hw
+                let nbx = -by / bl * hw
+                let nby = bx / bl * hw
+                if line_join == 2 {
+                    // Bevel bridge segment
+                    out.push(Seg { x0: a.x1 + nax, y0: a.y1 + nay, x1: b.x0 + nbx, y1: b.y0 + nby })
+                } else {
+                    // 2-segment round join fan
+                    let mx = (nax + nbx) * 0.5
+                    let my = (nay + nby) * 0.5
+                    let ml = approx_sqrt(mx * mx + my * my)
+                    let rx = if ml > 0.001 { mx / ml * hw } else { mx }
+                    let ry = if ml > 0.001 { my / ml * hw } else { my }
+                    out.push(Seg { x0: a.x1 + nax, y0: a.y1 + nay, x1: a.x1 + rx, y1: a.y1 + ry })
+                    out.push(Seg { x0: a.x1 + rx, y0: a.y1 + ry, x1: b.x0 + nbx, y1: b.y0 + nby })
+                }
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
 // Apply PDF line cap geometry (J=0 butt, J=1 round, J=2 projecting square).
 pub fn apply_line_caps(segs: [Seg], width_px: f64, line_cap: i64) -> Vec<Seg> {
     if line_cap != 2 || segs.len() == 0 { return segs.to_vec() }
@@ -2468,6 +2541,15 @@ pub struct PdfSession {
     pub max_cache_bytes: u64,
     pub used_cache_bytes: u64,
     tiles: Vec<TileCacheEntry>,
+    pub assets: AssetCache,
+}
+
+pub fn session_cache_asset(mut s: PdfSession, obj_num: u64, move bytes: Vec<u8>) {
+    asset_cache_put(mut s.assets, obj_num, move bytes)
+}
+
+pub fn session_get_asset(mut s: PdfSession, obj_num: u64) -> Option<Vec<u8>> {
+    asset_cache_get(mut s.assets, obj_num)
 }
 
 pub fn open_session_with_password(move bytes: Vec<u8>, max_cache_bytes: u64, password: str) -> (PdfSession, bool) fails { PdfError } {
@@ -2483,6 +2565,7 @@ pub fn open_session_with_password(move bytes: Vec<u8>, max_cache_bytes: u64, pas
         max_cache_bytes: max_cache_bytes,
         used_cache_bytes: 0,
         tiles: [],
+        assets: asset_cache_new(8 * 1024 * 1024),
     }
     (sess, is_encrypted)
 }
@@ -2496,6 +2579,7 @@ pub fn open_session(move bytes: Vec<u8>, max_cache_bytes: u64) -> PdfSession fai
         max_cache_bytes: max_cache_bytes,
         used_cache_bytes: 0,
         tiles: [],
+        assets: asset_cache_new(8 * 1024 * 1024),
     }
 }
 
