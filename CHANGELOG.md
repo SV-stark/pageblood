@@ -2,6 +2,23 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.13.1] - 2026-12-26
+
+### Fixed
+- **Full `mozilla/pdf.js` corpus hardening (1,077 → 1,102 / 1,116 valid unencrypted PDFs = `98.7%`, `0` crashes):**
+  - Guarded `parse_xref_table_at` and `ensure_xref_len` against negative / >500,000 xref subsection bounds (eliminates the sole arena OOM crash).
+  - Implemented ISO 32000-1 §7.3.10 null fallback in `get_object` for free, out-of-range, and out-of-bounds-offset indirect references, plus empty-page-tree `repair_xref` fallback in `load_pdf`.
+  - Added malformed dictionary recovery (skipping stray tokens before `/`) and cyclic page-tree termination (`depth > 64`).
+  - Made `decode_ascii_hex` tolerate stray non-hex bytes (matching MuPDF/pdf.js).
+  - Wrapped optional `/ToUnicode`, `/CIDToGIDMap`, font streams (`FontFile`/`FontFile2`/`FontFile3`), `/Contents [...]` array parts, and corrupt Form XObject streams in graceful `try/catch` (eliminates all `expected stream` failures).
+  - Added AES-256-CBC zero-IV `/UE` key unwrapping and direct `file_key` stream decryption for V5 (`AESV3`) in `crypto.blood`.
+  - Wired auto-decryption for encrypted `/ObjStm` compressed object streams in `syntax.blood` (fixing `AESV2` encrypted PDFs).
+  - Capped extreme poster page renders at a `4,096 px` max side inside `render_page_to_pixmap` to prevent runaway memory/timeouts.
+  - Fixed `LenderKilled` borrow error on `args[i]` in `bench_cli.blood`.
+
+### Added
+- **Offline corpus triage runner (`scripts/run_corpus.py`):** Per-PDF timeout runner with error bucketing and optional MuPDF `--diff`.
+
 ## [0.13.0] - 2026-12-26
 
 ### Added

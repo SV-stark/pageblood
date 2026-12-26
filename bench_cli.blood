@@ -15,9 +15,9 @@ pub fn main() needs { std.sys.Host } {
     let pos_count: u64 = 0
     let i: u64 = 0
     while i < args.len() {
-        let a = args[i]
+        let a = args[i].clone()
         if a == "-o" && i + 1 < args.len() {
-            out_path = args[i + 1]
+            out_path = args[i + 1].clone()
             i = i + 2
         } else if a == "-r" && i + 1 < args.len() {
             dpi = try { std.num.parse_f64(args[i + 1])? } catch { std.Malformed { .. } => 144.0 }

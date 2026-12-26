@@ -395,6 +395,11 @@ pub fn parse_obj(data: [u8], pos: u64, depth: u64) -> (PdfObj, u64) fails { PdfE
                     dp = dp + 2
                     break
                 }
+                if data[dp] != 47 {
+                    // Recover from stray tokens inside malformed dictionaries (e.g. unescaped spaces or ')')
+                    dp = dp + 1
+                    continue
+                }
                 let (k, kp) = parse_name(data, dp)?
                 let (v, vp) = parse_obj(data, kp, depth + 1)?
                 entries.push(DictEntry { key: k, val: v })
@@ -470,7 +475,11 @@ pub fn decode_ascii_hex(input: [u8]) -> Vec<u8> fails { PdfError } {
             i = i + 1
         } else {
             let v = hex_val(b)
-            if v < 0 { fail PdfError { msg: "bad ASCIIHex", at: i } }
+            if v < 0 {
+                // Tolerate stray non-hex bytes inside ASCIIHex streams (matching MuPDF/pdf.js)
+                i = i + 1
+                continue
+            }
             if hi < 0 { hi = v } else { out.push_byte((hi * 16 + v).to_u8()); hi = -1 }
             i = i + 1
         }
@@ -807,9 +816,11 @@ pub fn find_startxref(data: [u8]) -> u64 fails { PdfError } {
 }
 
 pub fn ensure_xref_len(mut xref: Vec<XRefEntry>, needed: u64) {
-    if xref.len() < needed {
-        xref.reserve(needed - xref.len())
-        while xref.len() < needed {
+    let lim = 500_000u64
+    let cap_need = if needed > lim { lim } else { needed }
+    if xref.len() < cap_need {
+        xref.reserve(cap_need - xref.len())
+        while xref.len() < cap_need {
             xref.push(XRefEntry.Free)
         }
     }
@@ -842,8 +853,11 @@ pub fn parse_xref_table_at(data: [u8], pos: u64, mut xref: Vec<XRefEntry>) -> Ve
         }
         let (start_obj, p1) = parse_number(data, skip_ws_comments(data, p))?
         let (count_obj, p2) = parse_number(data, skip_ws_comments(data, p1))?
-        let start_num: u64 = match start_obj { PdfObj.Int(x) => x.to_u64(), _ => fail PdfError { msg: "bad xref start", at: p } }
-        let count: u64 = match count_obj { PdfObj.Int(x) => x.to_u64(), _ => fail PdfError { msg: "bad xref count", at: p1 } }
+        let start_num: u64 = match start_obj { PdfObj.Int(x) => if x < 0 { fail PdfError { msg: "bad xref start", at: p } } else { x.to_u64() }, _ => fail PdfError { msg: "bad xref start", at: p } }
+        let count: u64 = match count_obj { PdfObj.Int(x) => if x < 0 { fail PdfError { msg: "bad xref count", at: p1 } } else { x.to_u64() }, _ => fail PdfError { msg: "bad xref count", at: p1 } }
+        if start_num > 500_000 || count > 500_000 || start_num + count > 500_000 {
+            fail PdfError { msg: "xref subsection out of range", at: p }
+        }
         ensure_xref_len(mut xref, start_num + count)
         p = skip_ws_comments(data, p2)
         let i: u64 = 0
@@ -1129,18 +1143,30 @@ pub fn load_pdf(move bytes: Vec<u8>) -> PdfDoc fails { PdfError } {
                     },
                 }
             }
-            PdfDoc { bytes: bytes, xref: xref, trailer: first_trailer, password: "" }
+            let doc = PdfDoc { bytes: bytes, xref: xref, trailer: first_trailer, password: "" }
+            let pages_ok: bool = try { get_page_refs(doc)?.len() > 0 } catch { PdfError { .. } => false }
+            if !pages_ok {
+                let (rx, rt) = repair_xref(doc.bytes)
+                if rt.len() > 0 {
+                    return PdfDoc { bytes: doc.bytes, xref: rx, trailer: rt, password: "" }
+                }
+            }
+            doc
         },
     }
 }
 
 pub fn get_object(doc: PdfDoc, num: u64) -> PdfObj fails { PdfError } {
     if num >= doc.xref.len() {
-        fail PdfError { msg: "object ref out of range: $num", at: 0 }
+        // ISO 32000-1 §7.3.10: unresolved indirect reference evaluates to null
+        return PdfObj.Null
     }
     match doc.xref[num] {
-        XRefEntry.Free => fail PdfError { msg: "object is free: $num", at: 0 },
+        XRefEntry.Free => return PdfObj.Null,
         XRefEntry.InUse { offset, gen: _ } => {
+            if offset >= doc.bytes.len() {
+                return PdfObj.Null
+            }
             let (_, _, obj) = parse_indirect_obj_at(doc.bytes, offset)?
             return obj
         },
@@ -1150,7 +1176,27 @@ pub fn get_object(doc: PdfDoc, num: u64) -> PdfObj fails { PdfError } {
                 PdfObj.Stream { dict, data_start, data_len } => {
                     let first: u64 = match dict_get_int(dict, "First") { Option.Some(x) => x.to_u64(), Option.None => fail PdfError { msg: "ObjStm missing /First", at: 0 } }
                     let n_objs: u64 = match dict_get_int(dict, "N") { Option.Some(x) => x.to_u64(), Option.None => fail PdfError { msg: "ObjStm missing /N", at: 0 } }
-                    let raw = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                    let raw = if dict_get(doc.trailer, "Encrypt").is_some() {
+                        let dec_opt: Option<Vec<u8>> = try {
+                            let sh_opt = parse_security_handler(doc, doc.password)?
+                            match sh_opt {
+                                Option.Some(sh) => {
+                                    let cipher = doc.bytes[data_start..(data_start + data_len)]
+                                    let plain = decrypt_object_bytes(sh, objstm, 0, cipher)
+                                    Option.Some(decode_stream_raw(plain, dict, 0, plain.len())?)
+                                },
+                                Option.None => Option.None,
+                            }
+                        } catch {
+                            PdfError { .. } => Option.None,
+                        }
+                        match dec_opt {
+                            Option.Some(v) => v,
+                            Option.None => decode_stream_raw(doc.bytes, dict, data_start, data_len)?,
+                        }
+                    } else {
+                        decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                    }
                     let hp: u64 = 0
                     let target_off: u64 = 0
                     let i: u64 = 0
@@ -1219,7 +1265,7 @@ pub fn page_get_inherited(doc: PdfDoc, page_dict: [DictEntry], key: str) -> Opti
 }
 
 pub fn collect_pages(doc: PdfDoc, node_ref: ObjRef, mut out: Vec<ObjRef>, depth: u64) fails { PdfError } {
-    if depth > 32 { fail PdfError { msg: "page tree too deep", at: 0 } }
+    if depth > 64 { return () }
     let node = get_object(doc, node_ref.num)?
     match node {
         PdfObj.Dict(d) => {
@@ -1329,9 +1375,13 @@ pub fn get_page_contents(doc: PdfDoc, page_dict: [DictEntry]) -> Vec<u8> fails {
                     let out = std.bytes.Bytes.new()
                     let i: u64 = 0
                     while i < arr.len() {
-                        let part = get_stream_bytes(doc, arr[i].clone())?
-                        out.push_bytes(part)
-                        out.push_byte(10)
+                        try {
+                            let part = get_stream_bytes(doc, arr[i].clone())?
+                            out.push_bytes(part)
+                            out.push_byte(10)
+                        } catch {
+                            PdfError { .. } => (),
+                        }
                         i = i + 1
                     }
                     return std.bytes.Bytes.into_vec(move out)

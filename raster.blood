@@ -1106,8 +1106,12 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                             PdfObj.Dict(fdef) => {
                                                 match dict_get(fdef, "ToUnicode") {
                                                     Option.Some(tu) => {
-                                                        let tu_bytes = get_stream_bytes(doc, tu.clone())?
-                                                        tounicode_opt = Option.Some(parse_tounicode_cmap(tu_bytes))
+                                                        try {
+                                                            let tu_bytes = get_stream_bytes(doc, tu.clone())?
+                                                            tounicode_opt = Option.Some(parse_tounicode_cmap(tu_bytes))
+                                                        } catch {
+                                                            PdfError { .. } => (),
+                                                        }
                                                     },
                                                     Option.None => (),
                                                 }
@@ -1127,7 +1131,11 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                                     Option.Some(cm_obj) => {
                                                                                         match resolve(doc, cm_obj.clone())? {
                                                                                             PdfObj.Stream { .. } => {
-                                                                                                cid_map = get_stream_bytes(doc, cm_obj.clone())?
+                                                                                                try {
+                                                                                                    cid_map = get_stream_bytes(doc, cm_obj.clone())?
+                                                                                                } catch {
+                                                                                                    PdfError { .. } => (),
+                                                                                                }
                                                                                             },
                                                                                             _ => (),
                                                                                         }
@@ -1140,8 +1148,12 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                                             PdfObj.Dict(fdd) => {
                                                                                                 match dict_get(fdd, "FontFile2") {
                                                                                                     Option.Some(ff) => {
-                                                                                                        let fbytes = get_stream_bytes(doc, ff.clone())?
-                                                                                                        loaded_ttf = parse_ttf(move fbytes)
+                                                                                                        try {
+                                                                                                            let fbytes = get_stream_bytes(doc, ff.clone())?
+                                                                                                            loaded_ttf = parse_ttf(move fbytes)
+                                                                                                        } catch {
+                                                                                                            PdfError { .. } => (),
+                                                                                                        }
                                                                                                     },
                                                                                                     Option.None => (),
                                                                                                 }
@@ -1168,8 +1180,12 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                         PdfObj.Dict(fdd) => {
                                                                             match dict_get(fdd, "FontFile2") {
                                                                                 Option.Some(ff) => {
-                                                                                    let fbytes = get_stream_bytes(doc, ff.clone())?
-                                                                                    loaded_ttf = parse_ttf(move fbytes)
+                                                                                    try {
+                                                                                        let fbytes = get_stream_bytes(doc, ff.clone())?
+                                                                                        loaded_ttf = parse_ttf(move fbytes)
+                                                                                    } catch {
+                                                                                        PdfError { .. } => (),
+                                                                                    }
                                                                                 },
                                                                                 Option.None => (),
                                                                             }
@@ -1210,13 +1226,17 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                 PdfObj.Dict(fdd) => {
                                                                     match dict_get(fdd, "FontFile3") {
                                                                         Option.Some(ff3) => {
-                                                                            let fb3 = get_stream_bytes(doc, ff3.clone())?
-                                                                            match cff_find_charstrings_offset(fb3) {
-                                                                                Option.Some(off) => {
-                                                                                    cff_off = off
-                                                                                    cff_b = fb3
-                                                                                },
-                                                                                Option.None => (),
+                                                                            try {
+                                                                                let fb3 = get_stream_bytes(doc, ff3.clone())?
+                                                                                match cff_find_charstrings_offset(fb3) {
+                                                                                    Option.Some(off) => {
+                                                                                        cff_off = off
+                                                                                        cff_b = fb3
+                                                                                    },
+                                                                                    Option.None => (),
+                                                                                }
+                                                                            } catch {
+                                                                                PdfError { .. } => (),
                                                                             }
                                                                         },
                                                                         Option.None => (),
@@ -1224,8 +1244,12 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                     if cff_b.len() == 0 {
                                                                         match dict_get(fdd, "FontFile") {
                                                                             Option.Some(ff1) => {
-                                                                                let fb1 = get_stream_bytes(doc, ff1.clone())?
-                                                                                t1_b = fb1
+                                                                                try {
+                                                                                    let fb1 = get_stream_bytes(doc, ff1.clone())?
+                                                                                    t1_b = fb1
+                                                                                } catch {
+                                                                                    PdfError { .. } => (),
+                                                                                }
                                                                             },
                                                                             Option.None => (),
                                                                         }
@@ -2021,7 +2045,11 @@ fn execute_xobject(
                             },
                             _ => (),
                         }
-                        let stream_bytes = get_stream_bytes(doc, xobj_ref)?
+                        let stream_bytes: Vec<u8> = try {
+                            get_stream_bytes(doc, xobj_ref)?
+                        } catch {
+                            PdfError { .. } => return (),
+                        }
                         let (ff, fg, fx) = load_resources_from_dict(doc, dict)?
                         let use_fonts = if ff.len() > 0 { ff } else { parent_fonts.to_vec() }
                         let use_gs = if fg.len() > 0 { fg } else { parent_gs_list.to_vec() }
@@ -2771,10 +2799,20 @@ pub fn render_page_to_rgba(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fai
 
 pub fn render_page_to_pixmap(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fails { PdfError } {
     let (w_pt, h_pt) = page_size_pt(doc, page_index)?
-    let scale = dpi / 72.0
+    let eff_dpi = dpi
+    let scale = eff_dpi / 72.0
     let pw = (w_pt * scale + 0.5).to_u64()
     let ph = (h_pt * scale + 0.5).to_u64()
-    render_page_tile_to_pixmap(doc, page_index, dpi, 0, 0, pw, ph)?
+    // Cap huge poster pages to prevent runaway memory/timeout (max 4096 px side)
+    let max_side: u64 = 4096
+    if pw > max_side || ph > max_side {
+        let larger = if pw > ph { pw } else { ph }
+        eff_dpi = eff_dpi * (max_side.to_f64() / larger.to_f64())
+        scale = eff_dpi / 72.0
+        pw = (w_pt * scale + 0.5).to_u64()
+        ph = (h_pt * scale + 0.5).to_u64()
+    }
+    render_page_tile_to_pixmap(doc, page_index, eff_dpi, 0, 0, pw, ph)?
 }
 
 // ============================================================

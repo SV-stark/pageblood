@@ -428,11 +428,21 @@ pub fn parse_security_handler(doc: PdfDoc, password: str) -> Option<SecurityHand
             Option.Some(PdfObj.Str(s)) => s,
             _ => [],
         }
-        let salt: Vec<u8> = if u_bytes.len() >= 40 { u_bytes[32..40].to_vec() } else { [] }
-        if r >= 6 {
-            compute_hash_r6(pw_bytes, salt, [])
+        let ue_bytes: Vec<u8> = match dict_get(ed, "UE") {
+            Option.Some(PdfObj.Str(s)) => s,
+            _ => [],
+        }
+        let key_salt: Vec<u8> = if u_bytes.len() >= 48 { u_bytes[40..48].to_vec() } else { [] }
+        let k_kek = if r >= 6 {
+            compute_hash_r6(pw_bytes, key_salt, [])
         } else {
-            derive_pdf_v5_file_key(pw_bytes, salt)
+            derive_pdf_v5_file_key(pw_bytes, key_salt)
+        }
+        if ue_bytes.len() >= 32 {
+            let dec = aes_decrypt_cbc_zero_iv(k_kek, ue_bytes[0..32])
+            if dec.len() >= 32 { dec[0..32].to_vec() } else { k_kek }
+        } else {
+            k_kek
         }
     } else {
         derive_pdf_file_key(pw_bytes, o_bytes, p_val, id0, bits, r, encrypt_meta)
@@ -623,7 +633,31 @@ pub fn aes_decrypt_cbc(key: [u8], data: [u8]) -> Vec<u8> {
     out
 }
 
+pub fn aes_decrypt_cbc_zero_iv(key: [u8], data: [u8]) -> Vec<u8> {
+    if data.len() < 16 || (data.len() % 16) != 0 { return data.to_vec() }
+    let (rk, nr) = aes_expand_key(key)
+    let out: Vec<u8> = Vec.with_capacity<u8>(data.len())
+    let prev: Vec<u8> = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    let off: u64 = 0
+    while off + 16 <= data.len() {
+        let blk = data[off..(off + 16)]
+        let dec = aes_decrypt_block(rk, nr, blk)
+        let i: u64 = 0
+        while i < 16 {
+            out.push(dec[i] ^ prev[i])
+            i = i + 1
+        }
+        prev = blk.to_vec()
+        off = off + 16
+    }
+    out
+}
+
 pub fn decrypt_object_bytes(sh: SecurityHandler, obj_num: u64, gen_num: u64, data: [u8]) -> Vec<u8> {
+    // ISO 32000-2 §7.6.1: V5 (AESV3) uses file_key directly with no per-object MD5 derivation.
+    if sh.v >= 5 {
+        return aes_decrypt_cbc(sh.file_key, data)
+    }
     let okey = derive_object_key(sh.file_key, obj_num, gen_num, sh.use_aes)
     if !sh.use_aes {
         rc4_crypt(okey, data)
