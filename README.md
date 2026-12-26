@@ -231,12 +231,53 @@ The test suite (`71` tests) covers stream filters, XRef repair, color spaces, st
 
 ## Roadmap
 
-- **Fonts & Hinting:** Full `ToUnicode` → `shape_codepoints_ctl` glyph rendering for Indic/Arabic, full `glyf`/`fpgm`/`prep` TrueType bytecode extraction, Standard-14 AFM width tables, and CFF/Type 1 subroutines (`callsubr`/`callgsubr`).
-- **Advanced Codecs:** Progressive JPEG (`SOF2`) multi-scan decoding, full CCITT G3 2D reference tables, and full multi-tile/packet-header EBCOT Tier-2 JPEG 2000 & JBIG2 text/halftone regions.
-- **Graphics & Color:** Full `ICCBased` TRC/matrix LUT evaluation, Type 5–7 mesh shadings & `/PatternType 1` tiling patterns inside `execute_content_stream`, non-rectangular `ClipMask` integration in `W`/`W*`, and `/SMask` luminosity mask lookup in transparency groups.
-- **Performance & Security:** `display_list.blood` recording/replay wired into `PdfSession` for zero-reparse pan/zoom, removing `@derive(Copy)` from `GState`, and full AES-256 `/U`/`/O`/`/Perms` verification for PDF 1.7 V5/R5/R6.
-- **UX & Editing:** Clickable internal outline destinations, full interactive AcroForm rendering, annotation authoring, and merge/split built on `writer.blood`.
-- **Ecosystem:** Optional C ABI wrapper (`pageblood-c`) or `mutool draw`-compatible CLI for non-Blood apps.
+<details>
+<summary><b>Path to parity with MuPDF, PDFium, Poppler & pdf.js (5 pillars)</b></summary>
+
+<br>
+
+### 1. Visual Fidelity
+- **Transparency & `/SMask`:** Full luminosity masks, knockout/isolated transparency groups, and nested Form XObject groups inside `execute_content_stream`.
+- **Non-rectangular clipping:** Full `ClipMask` integration directly into `W` / `W*`.
+- **Complex fonts & scripts:** Wire `/ToUnicode` → `shape_codepoints_ctl` for Indic/Arabic/Hebrew/Thai shaping & bidi; extract real `glyf`/`fpgm`/`prep` bytecode into `tt_hint.blood`; complete CFF/Type 1 subroutines (`callsubr`/`callgsubr`) and Standard-14 AFM width tables.
+- **Color accuracy:** Full `ICCBased` TRC/matrix LUT evaluation.
+- **Advanced codecs:** Progressive JPEG (`SOF2`) multi-scan IDCT, full CCITT Group 3 2D reference tables, and multi-tile/packet-header EBCOT Tier-2 JPEG 2000 & JBIG2 text/halftone regions.
+- **Shadings & patterns:** Dispatch Type 5–7 mesh shadings and `/PatternType 1` tiling patterns inside `execute_content_stream`.
+- **Visual diff CI:** Automated pixel-diff (`MAE` / `% mismatch`) gate against MuPDF across the test corpora.
+
+### 2. Performance & Scalability
+- **Zero-reparse pan/zoom:** Wire `display_list.blood` recording/replay into `PdfSession`.
+- **XObject / font / image cache:** Reuse decoded assets across repeated `/Do` calls and large resource dictionaries.
+- **Instant GUI startup:** Open the window first and render page 1 asynchronously.
+- **Large PDFs (500–2,000+ pages):** Lazy/incremental page-tree and xref indexing.
+- **Struct hygiene:** Remove `@derive(Copy)` from `GState` (264 B).
+
+### 3. Real-World App Features
+- **Interactive AcroForms:** Rendering, editing, validation, and saving via `writer.blood`.
+- **Annotations:** Authoring/editing highlights, notes, free text, ink, stamps, and `/AP` appearance generation.
+- **Document manipulation:** Merge, split, rotate, reorder, crop, true content redaction, and linearization.
+- **Digital signatures:** PAdES / PKCS#7 verification and tamper state display.
+- **PDF 1.7 V5/R5/R6:** Full `/U`/`/O`/`/Perms` password & permission enforcement.
+- **Tagged PDF & Accessibility:** PDF/UA structure tree extraction and reading-order export.
+
+### 4. Ecosystem & Drop-In Adoption
+- **Stable C ABI (`pageblood-c`):** Thin FFI shim for Rust, Python, Go, C#, Swift, and native apps.
+- **CLI drop-in parity:** Expand `bench_cli.blood` into `mutool`-/`pdftoppm`-/`pdftotext`-style commands (`draw`, `info`, `clean`, `merge`, `extract`).
+- **Frozen, versioned API:** Tight semver guarantees, docstrings, and consumer examples.
+
+### 5. Hardening at Scale
+- **Continuous fuzzing:** Nightly fuzzing of parser, filters, JPEG/JP2/JBIG2, and font decoders.
+- **PDF 2.0 edge codecs:** Optional `BrotliDecode` (RFC 7932) support.
+- **Resource limits:** Enforce `ParseLimits` uniformly against decompression bombs and amplification attacks.
+
+### Highest-ROI Sequence
+1. Visual fidelity diff CI (MuPDF MAE on `pdf.js` / `PyMuPDF`).
+2. Wire `display_list.blood` + XObject/image cache into `PdfSession`.
+3. Font fidelity (`ToUnicode` → CTL shaping, Standard-14 AFM widths, real TTF hinting slices).
+4. Full `/SMask` + `ClipMask` (`W`/`W*`) + tiling patterns.
+5. Thin C ABI (`pageblood-c`) + `mutool`-style CLI.
+
+</details>
 
 ---
 
