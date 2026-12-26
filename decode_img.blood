@@ -668,42 +668,88 @@ fn approx_cos(x: f64) -> f64 {
     1.0 - t2 / 2.0 + t2 * t2 / 24.0 - t2 * t2 * t2 / 720.0 + t2 * t2 * t2 * t2 / 40320.0
 }
 
+// Fast separable 8x8 IDCT using exact precomputed cosine weights and zero-row/col skip.
+// Eliminates 1,024 scalar approx_cos() calls per JPEG block.
+fn idct_cos(x: u64, u: u64) -> f64 {
+    let tbl: [f64; 64] = [
+        // u=0 (scaled by 1/sqrt(2) * 0.5 = 0.35355339), u=1..7 (scaled by 0.5)
+        0.35355339, 0.49039264, 0.46193977, 0.41573481, 0.35355339, 0.27778512, 0.19134172, 0.09754516,
+        0.35355339, 0.41573481, 0.19134172,-0.09754516,-0.35355339,-0.49039264,-0.46193977,-0.27778512,
+        0.35355339, 0.27778512,-0.19134172,-0.49039264,-0.35355339, 0.09754516, 0.46193977, 0.41573481,
+        0.35355339, 0.09754516,-0.46193977,-0.27778512, 0.35355339, 0.41573481,-0.19134172,-0.49039264,
+        0.35355339,-0.09754516,-0.46193977, 0.27778512, 0.35355339,-0.41573481,-0.19134172, 0.49039264,
+        0.35355339,-0.27778512,-0.19134172, 0.49039264,-0.35355339,-0.09754516, 0.46193977,-0.41573481,
+        0.35355339,-0.41573481, 0.19134172, 0.09754516,-0.35355339, 0.49039264,-0.46193977, 0.27778512,
+        0.35355339,-0.49039264, 0.46193977,-0.41573481, 0.35355339,-0.27778512, 0.19134172,-0.09754516,
+    ]
+    tbl[x * 8 + u]
+}
+
 fn idct_8x8(block: [f64], mut out: Vec<i64>) {
-    let pi = 3.141592653589793
-    let inv_sqrt2 = 0.7071067811865476
     let tmp: Vec<f64> = Vec.with_capacity<f64>(64)
     let k: u64 = 0
     while k < 64 { tmp.push(0.0); k = k + 1 }
-    // 1D IDCT on rows
+    // 1D IDCT on rows (fast-path DC-only / all-zero rows common in scanned PDFs)
     let r: u64 = 0
     while r < 8 {
+        let base = r * 8
+        let b0 = block[base]
+        let b1 = block[base + 1]
+        let b2 = block[base + 2]
+        let b3 = block[base + 3]
+        let b4 = block[base + 4]
+        let b5 = block[base + 5]
+        let b6 = block[base + 6]
+        let b7 = block[base + 7]
+        if b1 == 0.0 && b2 == 0.0 && b3 == 0.0 && b4 == 0.0 && b5 == 0.0 && b6 == 0.0 && b7 == 0.0 {
+            if b0 != 0.0 {
+                let dc = b0 * 0.35355339
+                tmp[base] = dc; tmp[base + 1] = dc; tmp[base + 2] = dc; tmp[base + 3] = dc
+                tmp[base + 4] = dc; tmp[base + 5] = dc; tmp[base + 6] = dc; tmp[base + 7] = dc
+            }
+            r = r + 1
+            continue
+        }
         let x: u64 = 0
         while x < 8 {
-            let sum: f64 = 0.0
-            let u: u64 = 0
-            while u < 8 {
-                let cu = if u == 0 { inv_sqrt2 } else { 1.0 }
-                sum = sum + cu * block[r * 8 + u] * approx_cos(((2.0 * x.to_f64() + 1.0) * u.to_f64() * pi) / 16.0)
-                u = u + 1
-            }
-            tmp[r * 8 + x] = sum * 0.5
+            let co = x * 8
+            tmp[base + x] =
+                b0 * idct_cos(x, 0) + b1 * idct_cos(x, 1) +
+                b2 * idct_cos(x, 2) + b3 * idct_cos(x, 3) +
+                b4 * idct_cos(x, 4) + b5 * idct_cos(x, 5) +
+                b6 * idct_cos(x, 6) + b7 * idct_cos(x, 7)
+            let _ = co
             x = x + 1
         }
         r = r + 1
     }
-    // 1D IDCT on cols
+    // 1D IDCT on cols (with DC-only fast path)
     let x: u64 = 0
     while x < 8 {
+        let t0 = tmp[x]
+        let t1 = tmp[8 + x]
+        let t2 = tmp[16 + x]
+        let t3 = tmp[24 + x]
+        let t4 = tmp[32 + x]
+        let t5 = tmp[40 + x]
+        let t6 = tmp[48 + x]
+        let t7 = tmp[56 + x]
+        if t1 == 0.0 && t2 == 0.0 && t3 == 0.0 && t4 == 0.0 && t5 == 0.0 && t6 == 0.0 && t7 == 0.0 {
+            let val = (t0 * 0.35355339 + 128.5).to_i64()
+            if val < 0 { val = 0 } else if val > 255 { val = 255 }
+            out[x] = val; out[8 + x] = val; out[16 + x] = val; out[24 + x] = val
+            out[32 + x] = val; out[40 + x] = val; out[48 + x] = val; out[56 + x] = val
+            x = x + 1
+            continue
+        }
         let y: u64 = 0
         while y < 8 {
-            let sum: f64 = 0.0
-            let v: u64 = 0
-            while v < 8 {
-                let cv = if v == 0 { inv_sqrt2 } else { 1.0 }
-                sum = sum + cv * tmp[v * 8 + x] * approx_cos(((2.0 * y.to_f64() + 1.0) * v.to_f64() * pi) / 16.0)
-                v = v + 1
-            }
-            let val = (sum * 0.5 + 128.5).to_i64()
+            let sum =
+                t0 * idct_cos(y, 0) + t1 * idct_cos(y, 1) +
+                t2 * idct_cos(y, 2) + t3 * idct_cos(y, 3) +
+                t4 * idct_cos(y, 4) + t5 * idct_cos(y, 5) +
+                t6 * idct_cos(y, 6) + t7 * idct_cos(y, 7)
+            let val = (sum + 128.5).to_i64()
             if val < 0 { val = 0 } else if val > 255 { val = 255 }
             out[y * 8 + x] = val
             y = y + 1

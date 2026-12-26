@@ -598,3 +598,23 @@ test "text search and hit test" {
     assert hit_test_text_spans(spans, 75.0, 25.0) == Option.Some(1)
     assert hit_test_text_spans(spans, 200.0, 200.0) == Option.None
 }
+
+test "text chars and spans json" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        try {
+            let doc = load_pdf(move raw)?
+            let chars = extract_page_text_chars(doc, 0)?
+            assert chars.len() > 100
+            let json = extract_page_text_spans_json(doc, 0)?
+            assert json.starts_with("[")
+            assert json.ends_with("]")
+            assert json.contains("\"t\":")
+        } catch {
+            PdfError { msg, at } => {
+                std.sys.Stdio.eprintln("JSON SPANS ERROR at $at: $msg")
+                assert false
+            },
+        }
+    }
+}

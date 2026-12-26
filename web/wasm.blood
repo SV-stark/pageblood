@@ -13,6 +13,28 @@ pub fn pb_page_count(pdf_bytes: [u8]) -> i32 {
     r
 }
 
+@export("pb_text_spans_json")
+pub fn pb_text_spans_json(pdf_bytes: [u8], page_index: u32, mut out_buf: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    let r: i32 = try {
+        let doc = pageblood.load_pdf(move raw)?
+        let json = pageblood.extract_page_text_spans_json(doc, page_index.to_u64())?
+        let n = json.len()
+        if out_buf.len() < n {
+            return -(n.to_i32())
+        }
+        let i: u64 = 0
+        while i < n {
+            out_buf[i] = json.byte(i)
+            i = i + 1
+        }
+        n.to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+    r
+}
+
 @export("pb_render_page_into")
 pub fn pb_render_page_into(pdf_bytes: [u8], page_index: u32, dpi: f64, mut out_rgba: [u8], mut out_dims: [u32]) -> i32 {
     let raw = pdf_bytes.to_vec()

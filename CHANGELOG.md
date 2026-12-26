@@ -2,6 +2,20 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.6.0] - 2026-12-26
+
+### Added
+- **Browser WebAssembly viewer (`web/`, `docs/index.html`, `.github/workflows/pages.yml`):** Pure-Blood `pageblood.wasm` (~359 KB) running 100% client-side with zero uploads, plus drag-and-drop, Prev/Next, Zoom −/+, and a transparent selectable HTML text layer (`pb_text_spans_json`).
+- **End-to-end text selection API (`text.blood`):** CTM tracking (`q`/`Q`/`cm`) in `extract_page_text_spans`, character-level bounding boxes (`TextChar`, `extract_page_text_chars`), case-insensitive `search_page_text`, `hit_test_text_spans`, and top-down `extract_page_text_spans_json`.
+- **CFF / Type 2 charstring decoder (`cff.blood`):** `parse_cff_index`, `cff_index_item`, `cff_find_charstrings_offset`, and `decode_type2_charstring` supporting `rmoveto`/`hmoveto`/`vmoveto`/`rlineto`/`hlineto`/`vlineto`/`rrcurveto`/`endchar`.
+- **Dashed strokes, clip & `/SMask` helpers (`raster.blood`):** `dash_segments` wired into `S`/`s`, `point_in_poly_even_odd`, `smask_ref` parsing in `ExtGState`, and `apply_smask_alpha`.
+- **Unit tests (`lib.blood`):** Added coverage for CFF Type 2 charstrings, dashed segments & polygon clipping, `/SMask` alpha compositing, text search/hit-testing, `TextChar`, and JSON span export (26/26 passing on Blood `0.0.23`).
+
+### Changed
+- **Performance (`decode_img.blood`, `raster.blood`):** Replaced 1,024 `approx_cos()` calls per 8×8 JPEG block in `idct_8x8` with a precomputed 64-entry cosine table + DC-only row/column fast paths; optimized `fill_rect_fast` with hoisted RGBA8/RGB8 loops and fixed-point integer alpha blending (`>> 8`).
+- **CI & toolchain:** Upgraded to Blood `0.0.23`, fixed `pages.yml` to install from the direct Linux release tarball, and bumped `pdfjs-corpus.yml` and `release.yml` to `0.0.23`.
+- **Documentation (`README.md`):** Reorganized with badges, live viewer link, capability matrix, quick-start snippets, and module architecture table.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

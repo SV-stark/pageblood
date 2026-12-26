@@ -257,6 +257,96 @@ pub fn hit_test_text_spans(spans: [TextSpan], x: f64, y: f64) -> Option<u64> {
     Option.None
 }
 
+pub struct TextChar {
+    pub ch: str,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+fn json_escape_str(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34 { // '"'
+            out.push_byte(92); out.push_byte(34)
+        } else if b == 92 { // '\'
+            out.push_byte(92); out.push_byte(92)
+        } else if b == 10 { // '\n'
+            out.push_byte(92); out.push_byte(110)
+        } else if b == 13 { // '\r'
+            out.push_byte(92); out.push_byte(114)
+        } else if b == 9 { // '\t'
+            out.push_byte(92); out.push_byte(116)
+        } else if b < 32 {
+            out.push_byte(32)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn extract_page_text_chars(doc: PdfDoc, page_index: u64) -> Vec<TextChar> fails { PdfError } {
+    let chars: Vec<TextChar> = []
+    let spans = extract_page_text_spans(doc, page_index)?
+    let si: u64 = 0
+    while si < spans.len() {
+        let sp = spans[si]
+        let t = sp.text
+        // Count Unicode characters in span
+        let n_chars: u64 = 0
+        let pos: u64 = 0
+        while pos < t.len() {
+            let dec = std.text.decode_char(t, pos)
+            n_chars = n_chars + 1
+            pos = pos + (if dec.len > 0 { dec.len } else { 1 })
+        }
+        if n_chars > 0 {
+            let cw = sp.width / n_chars.to_f64()
+            let cx = sp.x
+            pos = 0
+            while pos < t.len() {
+                let dec = std.text.decode_char(t, pos)
+                let step = if dec.len > 0 { dec.len } else { 1 }
+                let ch_str = t[pos..(pos + step)].clone()
+                chars.push(TextChar { ch: ch_str, x: cx, y: sp.y, width: cw, height: sp.height })
+                cx = cx + cw
+                pos = pos + step
+            }
+        }
+        si = si + 1
+    }
+    chars
+}
+
+// Returns JSON array of text spans in top-down PDF point coordinates for browser text layers.
+pub fn extract_page_text_spans_json(doc: PdfDoc, page_index: u64) -> str fails { PdfError } {
+    let (_, h_pt) = page_size_pt(doc, page_index)?
+    let spans = extract_page_text_spans(doc, page_index)?
+    let out = "["
+    let i: u64 = 0
+    while i < spans.len() {
+        let sp = spans[i]
+        if i > 0 { out.push(",") }
+        let top_y = h_pt - sp.y - sp.height
+        let x10 = (sp.x * 10.0).to_i64()
+        let y10 = (top_y * 10.0).to_i64()
+        let w10 = (sp.width * 10.0).to_i64()
+        let h10 = (sp.height * 10.0).to_i64()
+        let fs10 = (sp.font_size * 10.0).to_i64()
+        out.push("{\"t\":\"")
+        out.push(json_escape_str(sp.text))
+        out.push("\",\"x\":${x10.to_f64() / 10.0},\"y\":${y10.to_f64() / 10.0},\"w\":${w10.to_f64() / 10.0},\"h\":${h10.to_f64() / 10.0},\"fs\":${fs10.to_f64() / 10.0}}")
+        i = i + 1
+    }
+    out.push("]")
+    out
+}
+
 pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fails { PdfError } {
     let spans: Vec<TextSpan> = []
     let pages = get_page_refs(doc)?
@@ -323,12 +413,30 @@ pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fa
     let font_size: f64 = 12.0
     let tx: f64 = 0.0
     let ty: f64 = 0.0
+    let ctm = mat_identity()
+    let ctm_stack: Vec<Mat> = []
     let oi: u64 = 0
     while oi < ops.len() {
         let op = ops[oi]
         let nm = op.name
         let args = op.args
-        if nm == "Tf" && args.len() >= 2 {
+        if nm == "q" {
+            ctm_stack.push(ctm)
+        } else if nm == "Q" {
+            if ctm_stack.len() > 0 {
+                try { ctm = ctm_stack.pop()? } catch { std.NotFound { .. } => () }
+            }
+        } else if nm == "cm" && args.len() >= 6 {
+            let m = Mat {
+                a: obj_as_f64(args[0]),
+                b: obj_as_f64(args[1]),
+                c: obj_as_f64(args[2]),
+                d: obj_as_f64(args[3]),
+                e: obj_as_f64(args[4]),
+                f: obj_as_f64(args[5]),
+            }
+            ctm = mat_mul(m, ctm)
+        } else if nm == "Tf" && args.len() >= 2 {
             match args[0] {
                 PdfObj.Name(fnm) => {
                     let i: u64 = 0
@@ -367,7 +475,10 @@ pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fa
                             w = w + std14_approx_advance(bnm, raw[ci].to_u64()) * font_size
                             ci = ci + 1
                         }
-                        spans.push(TextSpan { text: txt, x: tx, y: ty, width: w, height: font_size, font_size: font_size })
+                        let (px, py) = mat_apply(ctm, tx, ty)
+                        let sc = approx_sqrt(ctm.a * ctm.a + ctm.b * ctm.b)
+                        if sc < 0.001 { sc = 1.0 }
+                        spans.push(TextSpan { text: txt, x: px, y: py, width: w * sc, height: font_size * sc, font_size: font_size * sc })
                         tx = tx + w
                     }
                 },
@@ -411,7 +522,10 @@ pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fa
                         ai = ai + 1
                     }
                     if combined.len() > 0 {
-                        spans.push(TextSpan { text: combined, x: start_x, y: ty, width: tx - start_x, height: font_size, font_size: font_size })
+                        let (px, py) = mat_apply(ctm, start_x, ty)
+                        let sc = approx_sqrt(ctm.a * ctm.a + ctm.b * ctm.b)
+                        if sc < 0.001 { sc = 1.0 }
+                        spans.push(TextSpan { text: combined, x: px, y: py, width: (tx - start_x) * sc, height: font_size * sc, font_size: font_size * sc })
                     }
                 },
                 _ => (),

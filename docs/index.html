@@ -35,10 +35,22 @@
       text-align: center; color: #a7a7b6; max-width: 520px; margin-top: 40px;
     }
     #drop.over { border-color: #ff5c5c; color: #ececf1; }
-    canvas {
-      background: #fff; border-radius: 4px; box-shadow: 0 10px 32px rgba(0,0,0,0.45);
-      max-width: 100%; height: auto; display: none;
+    #page-wrap {
+      position: relative; display: none; box-shadow: 0 10px 32px rgba(0,0,0,0.45);
+      border-radius: 4px; overflow: hidden; background: #fff;
     }
+    canvas {
+      display: block; max-width: 100%; height: auto;
+    }
+    #text-layer {
+      position: absolute; left: 0; top: 0; right: 0; bottom: 0;
+      overflow: hidden; pointer-events: auto; user-select: text; -webkit-user-select: text;
+    }
+    #text-layer span {
+      position: absolute; white-space: pre; color: transparent; cursor: text;
+      line-height: 1; transform-origin: 0% 0%;
+    }
+    #text-layer span::selection { background: rgba(255, 92, 92, 0.35); }
     .privacy { font-size: 12px; color: #7e7e8f; margin-top: 8px; }
   </style>
 </head>
@@ -59,7 +71,10 @@
       <strong>Drop a PDF here</strong> or click <em>Open PDF</em>.<br />
       <div class="privacy">100% client-side WebAssembly — files never leave your browser.</div>
     </div>
-    <canvas id="canvas"></canvas>
+    <div id="page-wrap">
+      <canvas id="canvas"></canvas>
+      <div id="text-layer"></div>
+    </div>
   </main>
 
   <script>
@@ -67,6 +82,8 @@
     const fileInput = document.getElementById('file-input');
     const dropEl = document.getElementById('drop');
     const canvas = document.getElementById('canvas');
+    const pageWrap = document.getElementById('page-wrap');
+    const textLayer = document.getElementById('text-layer');
     const ctx = canvas.getContext('2d');
     const prevBtn = document.getElementById('prev');
     const nextBtn = document.getElementById('next');
@@ -127,9 +144,10 @@
             const rgba = new Uint8ClampedArray(e.memory.buffer, outPtr, w * h * 4).slice();
             canvas.width = w;
             canvas.height = h;
-            canvas.style.display = 'block';
+            pageWrap.style.display = 'block';
             dropEl.style.display = 'none';
             ctx.putImageData(new ImageData(rgba, w, h), 0, 0);
+            renderTextLayer(pdfPtr, pdfLen, w, h);
             const ms = Math.round(performance.now() - t0);
             setStatus(`Page ${curPage + 1}/${pageCount} · ${dpi} DPI · ${w}×${h} · ${ms} ms`);
           } finally {
@@ -141,6 +159,43 @@
         setStatus(`Error: ${err.message}`);
       }
       updateButtons();
+    }
+
+    function renderTextLayer(pdfPtr, pdfLen, canvasW, canvasH) {
+      textLayer.innerHTML = '';
+      const e = wasm.exports;
+      if (typeof e.pb_text_spans_json !== 'function') return;
+      let cap = 64 * 1024;
+      let bufPtr = e.blood_alloc(cap, 1) >>> 0;
+      try {
+        let n = e.pb_text_spans_json(pdfPtr, pdfLen, curPage, bufPtr, cap);
+        if (n < -1) {
+          e.blood_free(bufPtr, cap);
+          cap = -n;
+          bufPtr = e.blood_alloc(cap, 1) >>> 0;
+          n = e.pb_text_spans_json(pdfPtr, pdfLen, curPage, bufPtr, cap);
+        }
+        if (n <= 0) return;
+        const jsonBytes = new Uint8Array(e.memory.buffer, bufPtr, n).slice();
+        const spans = JSON.parse(new TextDecoder().decode(jsonBytes));
+        const scale = dpi / 72.0;
+        const frag = document.createDocumentFragment();
+        for (const s of spans) {
+          if (!s.t) continue;
+          const el = document.createElement('span');
+          el.textContent = s.t;
+          el.style.left = (s.x * scale) + 'px';
+          el.style.top = (s.y * scale) + 'px';
+          el.style.fontSize = Math.max(1, s.fs * scale) + 'px';
+          el.style.height = Math.max(1, s.h * scale) + 'px';
+          frag.appendChild(el);
+        }
+        textLayer.appendChild(frag);
+      } catch (_) {
+        // Non-fatal: canvas still renders cleanly
+      } finally {
+        e.blood_free(bufPtr, cap);
+      }
     }
 
     async function loadFile(file) {
