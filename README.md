@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./assets/banner.png" alt="pageblood" width="480">
+</p>
+
 <h1 align="center">pageblood</h1>
 
 <p align="center"><b>A zero-dependency, pure-Blood PDF parser, text extractor, and software rasterizer.</b></p>
