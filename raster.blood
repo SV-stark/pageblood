@@ -817,6 +817,7 @@ pub struct FontEntry {
     pub ttf: Option<TtfFont>,
     pub cff_bytes: Vec<u8>,
     pub cff_cs_off: u64,
+    pub type1_bytes: Vec<u8>,
     pub is_cid: bool,
     pub cid_to_gid: Vec<u8>,
     pub tounicode: Option<ToUnicodeMap>,
@@ -1007,8 +1008,8 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                                 match dict_get(cfd, "CIDToGIDMap") {
                                                                                     Option.Some(cm_obj) => {
                                                                                         match resolve(doc, cm_obj.clone())? {
-                                                                                            PdfObj.Stream { dict, data_start, data_len } => {
-                                                                                                cid_map = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                                                                                            PdfObj.Stream { .. } => {
+                                                                                                cid_map = get_stream_bytes(doc, cm_obj.clone())?
                                                                                             },
                                                                                             _ => (),
                                                                                         }
@@ -1081,6 +1082,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                         }
                                         let cff_b: Vec<u8> = []
                                         let cff_off: u64 = 0
+                                        let t1_b: Vec<u8> = []
                                         if loaded_ttf.is_none() {
                                             match resolve(doc, fd[fi].val.clone())? {
                                                 PdfObj.Dict(fdef_c) => {
@@ -1101,6 +1103,15 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                         },
                                                                         Option.None => (),
                                                                     }
+                                                                    if cff_b.len() == 0 {
+                                                                        match dict_get(fdd, "FontFile") {
+                                                                            Option.Some(ff1) => {
+                                                                                let fb1 = get_stream_bytes(doc, ff1.clone())?
+                                                                                t1_b = fb1
+                                                                            },
+                                                                            Option.None => (),
+                                                                        }
+                                                                    }
                                                                 },
                                                                 _ => (),
                                                             }
@@ -1116,6 +1127,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                             ttf: loaded_ttf,
                                             cff_bytes: cff_b,
                                             cff_cs_off: cff_off,
+                                            type1_bytes: t1_b,
                                             is_cid: is_cid,
                                             cid_to_gid: cid_map,
                                             tounicode: tounicode_opt,
@@ -1555,7 +1567,7 @@ fn execute_xobject(
                                 } else if f == "JPXDecode" {
                                     decode_jpx_image(raw_slice)
                                 } else if f == "FlateDecode" || f == "Fl" || f == "ASCIIHexDecode" || f == "AHx" || f == "ASCII85Decode" || f == "A85" || f == "RunLengthDecode" || f == "RL" || f == "LZWDecode" || f == "LZW" {
-                                    let dec = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                                    let dec = get_stream_bytes(doc, xobj_ref.clone())?
                                     if cs == "Indexed" {
                                         match cs_obj_opt {
                                             Option.Some(cso) => {
@@ -1603,7 +1615,7 @@ fn execute_xobject(
                                                 let sh = match dict_get_int(sdict, "Height") { Option.Some(x) => x.to_u64(), Option.None => 0 }
                                                 let sbpc = match dict_get_int(sdict, "BitsPerComponent") { Option.Some(x) => x.to_u64(), Option.None => 8 }
                                                 if sw > 0 && sh > 0 {
-                                                    let sdec = decode_stream_raw(doc.bytes, sdict, sstart, slen)?
+                                                    let sdec = get_stream_bytes(doc, smo.clone())?
                                                     Option.Some(decode_raw_image(sdec, sw, sh, sbpc, "DeviceGray", false))
                                                 } else {
                                                     Option.None
@@ -1673,7 +1685,7 @@ fn execute_xobject(
                             },
                             _ => (),
                         }
-                        let stream_bytes = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                        let stream_bytes = get_stream_bytes(doc, xobj_ref.clone())?
                         let (ff, fg, fx) = load_resources_from_dict(doc, dict)?
                         let use_fonts = if ff.len() > 0 { ff } else { parent_fonts.to_vec() }
                         let use_gs = if fg.len() > 0 { fg } else { parent_gs_list.to_vec() }
@@ -1958,12 +1970,13 @@ fn execute_content_stream(
         } else if nm == "S" || nm == "s" {
             let m = mat_mul(gs.ctm, viewport)
             let sx = approx_sqrt(m.a * m.a + m.b * m.b)
-            if gs.dash_on > 0.001 {
-                let dsegs = dash_segments(path, gs.dash_on * sx, gs.dash_off * sx, gs.dash_phase * sx)
-                stroke_segments_aa(mut pm, dsegs, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
+            let base_segs = if gs.dash_on > 0.001 {
+                dash_segments(path, gs.dash_on * sx, gs.dash_off * sx, gs.dash_phase * sx)
             } else {
-                stroke_segments_aa(mut pm, path, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
+                path.clone()
             }
+            let capped = apply_line_caps(base_segs, gs.line_width * sx, gs.line_cap)
+            stroke_segments_aa(mut pm, capped, gs.line_width * sx, gs.stroke, gs.stroke_alpha, gs.clip)
             if pending_clip {
                 match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
                 pending_clip = false

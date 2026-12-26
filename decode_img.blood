@@ -764,6 +764,16 @@ fn idct_8x8(block: [f64], mut out: Vec<i64>) {
     }
 }
 
+// Detect progressive JPEG (SOF2 marker 0xFFC2) streams.
+pub fn is_progressive_jpeg(input: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 1 < input.len() {
+        if input[i] == 0xFF && input[i + 1] == 0xC2 { return true }
+        i = i + 1
+    }
+    false
+}
+
 pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     if input.len() < 4 || input[0] != 255 || input[1] != 216 {
         return Option.None

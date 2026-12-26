@@ -732,3 +732,21 @@ test "tint transform linear" {
     let mid = tint_transform_linear(0.5, white, red)
     assert mid.r > 0.99 && mid.g > 0.49 && mid.g < 0.51 && mid.b > 0.49 && mid.b < 0.51
 }
+
+test "type4 mesh shading stream" {
+    let pm = pixmap_white(32, 32)
+    // 3 vertices (flag=0), 8 bytes each: [flag, xhi, xlo, yhi, ylo, r, g, b]
+    let vdata: Vec<u8> = [
+        0, 0x10, 0x00, 0x10, 0x00, 255, 0, 0,
+        0, 0xF0, 0x00, 0x10, 0x00, 0, 255, 0,
+        0, 0x80, 0x00, 0xF0, 0x00, 0, 0, 255,
+    ]
+    let clip = ClipRect { x0: 0.0, y0: 0.0, x1: 32.0, y1: 32.0 }
+    let drawn = render_type4_mesh_bytes(mut pm, vdata, 0.0, 32.0, 0.0, 32.0, 1.0, clip)
+    assert drawn == 1
+}
+
+test "progressive jpeg detector" {
+    assert is_progressive_jpeg([0xFF, 0xD8, 0xFF, 0xC2, 0x00, 0x11])
+    assert !is_progressive_jpeg([0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11])
+}

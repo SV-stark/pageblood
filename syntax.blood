@@ -1232,8 +1232,25 @@ pub fn get_page_refs(doc: PdfDoc) -> Vec<ObjRef> fails { PdfError } {
 }
 
 pub fn get_stream_bytes(doc: PdfDoc, obj: PdfObj) -> Vec<u8> fails { PdfError } {
+    let ref_num: u64 = 0
+    let ref_gen: u64 = 0
+    match obj {
+        PdfObj.Ref(r) => { ref_num = r.num; ref_gen = r.gen },
+        _ => (),
+    }
     match resolve(doc, obj)? {
         PdfObj.Stream { dict, data_start, data_len } => {
+            if ref_num > 0 {
+                let sh_opt = parse_security_handler(doc, "")?
+                match sh_opt {
+                    Option.Some(sh) => {
+                        let cipher = doc.bytes[data_start..(data_start + data_len)]
+                        let plain = decrypt_object_bytes(sh, ref_num, ref_gen, cipher)
+                        return decode_stream_raw(plain, dict, 0, plain.len())?
+                    },
+                    Option.None => (),
+                }
+            }
             return decode_stream_raw(doc.bytes, dict, data_start, data_len)?
         },
         _ => fail PdfError { msg: "expected stream", at: 0 },
@@ -1244,9 +1261,26 @@ pub fn get_page_contents(doc: PdfDoc, page_dict: [DictEntry]) -> Vec<u8> fails {
     match dict_get(page_dict, "Contents") {
         Option.None => return [],
         Option.Some(c) => {
+            let ref_num: u64 = 0
+            let ref_gen: u64 = 0
+            match c {
+                PdfObj.Ref(r) => { ref_num = r.num; ref_gen = r.gen },
+                _ => (),
+            }
             let resolved = resolve(doc, c.clone())?
             match resolved {
                 PdfObj.Stream { dict, data_start, data_len } => {
+                    if ref_num > 0 {
+                        let sh_opt = parse_security_handler(doc, "")?
+                        match sh_opt {
+                            Option.Some(sh) => {
+                                let cipher = doc.bytes[data_start..(data_start + data_len)]
+                                let plain = decrypt_object_bytes(sh, ref_num, ref_gen, cipher)
+                                return decode_stream_raw(plain, dict, 0, plain.len())?
+                            },
+                            Option.None => (),
+                        }
+                    }
                     return decode_stream_raw(doc.bytes, dict, data_start, data_len)?
                 },
                 PdfObj.Array(arr) => {

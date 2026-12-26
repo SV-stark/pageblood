@@ -110,3 +110,64 @@ pub fn parse_tiling_pattern_info(dict: [DictEntry]) -> Option<TilingPatternInfo>
         bbox_y1: by1,
     })
 }
+
+// Decode PDF Shading Type 4 (Free-Form Gouraud-Shaded Triangle Mesh) binary vertex stream.
+// Each vertex record: 1-byte flag, 16-bit (x, y) coords, and 3x8-bit RGB components.
+pub fn render_type4_mesh_bytes(
+    mut pm: Pixmap,
+    data: [u8],
+    x_min: f64, x_max: f64,
+    y_min: f64, y_max: f64,
+    alpha: f64,
+    clip: ClipRect,
+) -> u64 {
+    let rec_len: u64 = 8
+    let p: u64 = 0
+    let vx: Vec<f64> = []
+    let vy: Vec<f64> = []
+    let vc: Vec<Color> = []
+    let drawn: u64 = 0
+    let dx = x_max - x_min
+    let dy = y_max - y_min
+    while p + rec_len <= data.len() {
+        let flag = data[p].to_u64()
+        let qx = (data[p + 1].to_u64() << 8) | data[p + 2].to_u64()
+        let qy = (data[p + 3].to_u64() << 8) | data[p + 4].to_u64()
+        let x = x_min + (qx.to_f64() / 65535.0) * dx
+        let y = y_min + (qy.to_f64() / 65535.0) * dy
+        let col = Color {
+            r: data[p + 5].to_f64() / 255.0,
+            g: data[p + 6].to_f64() / 255.0,
+            b: data[p + 7].to_f64() / 255.0,
+        }
+        p = p + rec_len
+        if flag == 0 {
+            vx.push(x); vy.push(y); vc.push(col)
+            if vx.len() >= 3 {
+                let n = vx.len()
+                fill_gouraud_triangle(
+                    mut pm,
+                    vx[n - 3], vy[n - 3], vc[n - 3],
+                    vx[n - 2], vy[n - 2], vc[n - 2],
+                    vx[n - 1], vy[n - 1], vc[n - 1],
+                    alpha, clip,
+                )
+                drawn = drawn + 1
+            }
+        } else if (flag == 1 || flag == 2) && vx.len() >= 2 {
+            let n = vx.len()
+            let i0 = if flag == 1 { n - 2 } else { n - 3 }
+            let i1 = n - 1
+            fill_gouraud_triangle(
+                mut pm,
+                vx[i0], vy[i0], vc[i0],
+                vx[i1], vy[i1], vc[i1],
+                x, y, col,
+                alpha, clip,
+            )
+            vx.push(x); vy.push(y); vc.push(col)
+            drawn = drawn + 1
+        }
+    }
+    drawn
+}

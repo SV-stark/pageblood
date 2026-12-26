@@ -262,7 +262,7 @@ pub fn derive_pdf_file_key(
     }
     i = 0
     while i < o_entry.len() && i < 32 { buf.push(o_entry[i]); i = i + 1 }
-    let pu = p_entry.to_u32()
+    let pu: u64 = (p_entry & 0xFFFF_FFFF).to_u64()
     buf.push((pu & 0xFF).to_u8())
     buf.push(((pu >> 8) & 0xFF).to_u8())
     buf.push(((pu >> 16) & 0xFF).to_u8())

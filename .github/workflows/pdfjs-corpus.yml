@@ -78,7 +78,7 @@ jobs:
             url="https://raw.githubusercontent.com/mozilla/pdf.js/master/test/pdfs/${f}"
             in_path="corpus/${f}"
             out_path="corpus-out/${f%.pdf}.png"
-            if ! curl -fsSL "$url" -o "$in_path"; then
+            if ! curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused "$url" -o "$in_path"; then
               echo "SKIP (download failed): $f"
               echo "| \`$f\` | SKIP | — | — |" >> "$GITHUB_STEP_SUMMARY"
               continue
