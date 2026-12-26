@@ -347,6 +347,112 @@ pub fn extract_page_text_spans_json(doc: PdfDoc, page_index: u64) -> str fails {
     out
 }
 
+// Parse simple font /Widths (indexed from /FirstChar) or CID descendant /W ranges.
+struct FontMetrics {
+    first_char: u64,
+    widths: Vec<f64>,      // simple font widths (1/1000 em)
+    cid_map: Map<u64, f64>, // CID -> width (1/1000 em)
+}
+
+fn font_metrics_empty() -> FontMetrics {
+    FontMetrics { first_char: 0, widths: [], cid_map: Map.new() }
+}
+
+fn font_metrics_lookup(fm: FontMetrics, base_font: str, code: u64) -> f64 {
+    if fm.widths.len() > 0 && code >= fm.first_char {
+        let idx = code - fm.first_char
+        if idx < fm.widths.len() && fm.widths[idx] > 0.0 {
+            return fm.widths[idx] / 1000.0
+        }
+    }
+    match fm.cid_map.lookup(code) {
+        Option.Some(w) => return w / 1000.0,
+        Option.None => (),
+    }
+    std14_approx_advance(base_font, code)
+}
+
+fn load_font_metrics(doc: PdfDoc, fdef: [DictEntry]) -> FontMetrics fails { PdfError } {
+    let fm = font_metrics_empty()
+    match dict_get_int(fdef, "FirstChar") {
+        Option.Some(fc) => { if fc >= 0 { fm.first_char = fc.to_u64() } },
+        Option.None => (),
+    }
+    match dict_get(fdef, "Widths") {
+        Option.Some(wo) => {
+            match resolve(doc, wo.clone())? {
+                PdfObj.Array(arr) => {
+                    let i: u64 = 0
+                    while i < arr.len() {
+                        fm.widths.push(obj_as_f64(arr[i]))
+                        i = i + 1
+                    }
+                },
+                _ => (),
+            }
+        },
+        Option.None => (),
+    }
+    match dict_get(fdef, "DescendantFonts") {
+        Option.Some(dfo) => {
+            match resolve(doc, dfo.clone())? {
+                PdfObj.Array(dfa) => {
+                    if dfa.len() > 0 {
+                        match resolve(doc, dfa[0].clone())? {
+                            PdfObj.Dict(cfd) => {
+                                match dict_get(cfd, "W") {
+                                    Option.Some(wo) => {
+                                        match resolve(doc, wo.clone())? {
+                                            PdfObj.Array(wa) => {
+                                                let wi: u64 = 0
+                                                while wi + 1 < wa.len() {
+                                                    let c_first = obj_as_f64(wa[wi]).to_u64()
+                                                    match wa[wi + 1] {
+                                                        PdfObj.Array(wlist) => {
+                                                            let j: u64 = 0
+                                                            while j < wlist.len() {
+                                                                fm.cid_map.insert(c_first + j, obj_as_f64(wlist[j]))
+                                                                j = j + 1
+                                                            }
+                                                            wi = wi + 2
+                                                        },
+                                                        _ => {
+                                                            if wi + 2 < wa.len() {
+                                                                let c_last = obj_as_f64(wa[wi + 1]).to_u64()
+                                                                let wval = obj_as_f64(wa[wi + 2])
+                                                                let c = c_first
+                                                                let guard: u64 = 0
+                                                                while c <= c_last && guard < 4096 {
+                                                                    fm.cid_map.insert(c, wval)
+                                                                    c = c + 1
+                                                                    guard = guard + 1
+                                                                }
+                                                                wi = wi + 3
+                                                            } else {
+                                                                break
+                                                            }
+                                                        },
+                                                    }
+                                                }
+                                            },
+                                            _ => (),
+                                        }
+                                    },
+                                    Option.None => (),
+                                }
+                            },
+                            _ => (),
+                        }
+                    }
+                },
+                _ => (),
+            }
+        },
+        Option.None => (),
+    }
+    fm
+}
+
 pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fails { PdfError } {
     let spans: Vec<TextSpan> = []
     let pages = get_page_refs(doc)?
@@ -361,6 +467,7 @@ pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fa
     let font_names: Vec<str> = []
     let font_cmaps: Vec<Option<ToUnicodeMap>> = []
     let font_base: Vec<str> = []
+    let font_metrics: Vec<FontMetrics> = []
     match page_get_inherited(doc, pd, "Resources")? {
         Option.Some(ro) => {
             match resolve(doc, ro)? {
@@ -374,6 +481,7 @@ pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fa
                                         let fname = fd[fi].key.clone()
                                         let cm_opt: Option<ToUnicodeMap> = Option.None
                                         let bname = "Helvetica"
+                                        let fm = font_metrics_empty()
                                         match resolve(doc, fd[fi].val.clone())? {
                                             PdfObj.Dict(fdef) => {
                                                 match dict_get_name(fdef, "BaseFont") {
@@ -387,12 +495,14 @@ pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fa
                                                     },
                                                     Option.None => (),
                                                 }
+                                                fm = load_font_metrics(doc, fdef)?
                                             },
                                             _ => (),
                                         }
                                         font_names.push(fname)
                                         font_cmaps.push(cm_opt)
                                         font_base.push(bname)
+                                        font_metrics.push(fm)
                                         fi = fi + 1
                                     }
                                 },
@@ -472,7 +582,12 @@ pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fa
                         let w: f64 = 0.0
                         let ci: u64 = 0
                         while ci < raw.len() {
-                            w = w + std14_approx_advance(bnm, raw[ci].to_u64()) * font_size
+                            let adv = if cur_font >= 0 && cur_font.to_u64() < font_metrics.len() {
+                                font_metrics_lookup(font_metrics[cur_font.to_u64()], bnm, raw[ci].to_u64())
+                            } else {
+                                std14_approx_advance(bnm, raw[ci].to_u64())
+                            }
+                            w = w + adv * font_size
                             ci = ci + 1
                         }
                         let (px, py) = mat_apply(ctm, tx, ty)
@@ -505,7 +620,12 @@ pub fn extract_page_text_spans(doc: PdfDoc, page_index: u64) -> Vec<TextSpan> fa
                                 combined.push(part)
                                 let ci: u64 = 0
                                 while ci < raw.len() {
-                                    tx = tx + std14_approx_advance(bnm, raw[ci].to_u64()) * font_size
+                                    let adv = if cur_font >= 0 && cur_font.to_u64() < font_metrics.len() {
+                                        font_metrics_lookup(font_metrics[cur_font.to_u64()], bnm, raw[ci].to_u64())
+                                    } else {
+                                        std14_approx_advance(bnm, raw[ci].to_u64())
+                                    }
+                                    tx = tx + adv * font_size
                                     ci = ci + 1
                                 }
                             },

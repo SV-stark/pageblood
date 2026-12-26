@@ -1,0 +1,140 @@
+namespace pageblood
+
+// Compact Display List IR (inspired by MuPDF fz_display_list / PDFium CPDF_PageObject).
+// Records page drawing commands with world/viewport bounding boxes so a page can be
+// parsed once and replayed cleanly for any tile/clip region.
+
+pub enum DrawCmd {
+    FillRect {
+        x0: f64, y0: f64, x1: f64, y1: f64,
+        col: Color, alpha: f64, mode: BlendMode, clip: ClipRect,
+    },
+    FillPath {
+        segs: Vec<Seg>, bbox: ClipRect,
+        col: Color, alpha: f64, even_odd: bool, clip: ClipRect,
+    },
+    StrokePath {
+        segs: Vec<Seg>, bbox: ClipRect,
+        width_px: f64, col: Color, alpha: f64, clip: ClipRect,
+    },
+}
+
+pub struct DisplayList {
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub cmds: Vec<DrawCmd>,
+}
+
+pub fn dl_new(width_pt: f64, height_pt: f64) -> DisplayList {
+    DisplayList { width_pt: width_pt, height_pt: height_pt, cmds: [] }
+}
+
+pub fn dl_push_fill_rect(
+    mut dl: DisplayList,
+    x0: f64, y0: f64, x1: f64, y1: f64,
+    col: Color, alpha: f64, mode: BlendMode, clip: ClipRect,
+) {
+    dl.cmds.push(DrawCmd.FillRect {
+        x0: x0, y0: y0, x1: x1, y1: y1,
+        col: col, alpha: alpha, mode: mode, clip: clip,
+    })
+}
+
+pub fn dl_push_fill_path(
+    mut dl: DisplayList,
+    segs: Vec<Seg>,
+    col: Color, alpha: f64, even_odd: bool, clip: ClipRect,
+) {
+    let bb = match path_bbox(segs) {
+        Option.Some(b) => b,
+        Option.None => return (),
+    }
+    dl.cmds.push(DrawCmd.FillPath {
+        segs: segs.clone(), bbox: bb, col: col, alpha: alpha, even_odd: even_odd, clip: clip,
+    })
+}
+
+pub fn dl_push_stroke_path(
+    mut dl: DisplayList,
+    segs: Vec<Seg>,
+    width_px: f64, col: Color, alpha: f64, clip: ClipRect,
+) {
+    let bb = match path_bbox(segs) {
+        Option.Some(b) => ClipRect {
+            x0: b.x0 - width_px, y0: b.y0 - width_px,
+            x1: b.x1 + width_px, y1: b.y1 + width_px,
+        },
+        Option.None => return (),
+    }
+    dl.cmds.push(DrawCmd.StrokePath {
+        segs: segs.clone(), bbox: bb, width_px: width_px, col: col, alpha: alpha, clip: clip,
+    })
+}
+
+pub fn bbox_overlaps(a: ClipRect, b: ClipRect) -> bool {
+    a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0
+}
+
+// Replay only commands intersecting tile_clip (early bbox culling).
+pub fn replay_display_list(dl: DisplayList, mut pm: Pixmap, tile_clip: ClipRect) -> u64 {
+    let drawn: u64 = 0
+    let i: u64 = 0
+    while i < dl.cmds.len() {
+        match dl.cmds[i] {
+            DrawCmd.FillRect { x0, y0, x1, y1, col, alpha, mode, clip } => {
+                let lx = if x0 < x1 { x0 } else { x1 }
+                let rx = if x0 < x1 { x1 } else { x0 }
+                let ty = if y0 < y1 { y0 } else { y1 }
+                let by = if y0 < y1 { y1 } else { y0 }
+                if bbox_overlaps(ClipRect { x0: lx, y0: ty, x1: rx, y1: by }, tile_clip) {
+                    let c = clip_intersect(clip, tile_clip)
+                    fill_rect_bm(mut pm, x0, y0, x1, y1, col, alpha, mode, c)
+                    drawn = drawn + 1
+                }
+            },
+            DrawCmd.FillPath { segs, bbox, col, alpha, even_odd, clip } => {
+                if bbox_overlaps(bbox, tile_clip) {
+                    let c = clip_intersect(clip, tile_clip)
+                    fill_segments_aa(mut pm, segs, col, alpha, even_odd, c)
+                    drawn = drawn + 1
+                }
+            },
+            DrawCmd.StrokePath { segs, bbox, width_px, col, alpha, clip } => {
+                if bbox_overlaps(bbox, tile_clip) {
+                    let c = clip_intersect(clip, tile_clip)
+                    stroke_segments_aa(mut pm, segs, width_px, col, alpha, c)
+                    drawn = drawn + 1
+                }
+            },
+        }
+        i = i + 1
+    }
+    drawn
+}
+
+// Fast horizontal opaque span blitter for scanline rasterizers.
+pub fn fill_span_u8(mut pm: Pixmap, y: u64, x0: u64, x1: u64, cr: u8, cg: u8, cb: u8) {
+    if y >= pm.height || x1 <= x0 { return () }
+    let xlim = if x1 < pm.width { x1 } else { pm.width }
+    let ch = pm.channels
+    let idx = (y * pm.width + x0) * ch
+    let x = x0
+    if ch == 4 {
+        while x < xlim {
+            pm.rgb[idx] = cr
+            pm.rgb[idx + 1] = cg
+            pm.rgb[idx + 2] = cb
+            pm.rgb[idx + 3] = 255
+            idx = idx + 4
+            x = x + 1
+        }
+    } else {
+        while x < xlim {
+            pm.rgb[idx] = cr
+            pm.rgb[idx + 1] = cg
+            pm.rgb[idx + 2] = cb
+            idx = idx + 3
+            x = x + 1
+        }
+    }
+}

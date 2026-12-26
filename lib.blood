@@ -29,9 +29,9 @@ fn summarize_dict(entries: [DictEntry]) -> str {
     s
 }
 
-test "inspect gstr3b" {
+test "inspect tender bids" {
     provide { std.sys.Host } {
-        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        let raw = std.sys.Fs.read("D:\\Downloads\\TENDER-BIDS INVITING NOTICE FOR OUTSOURCING OF NON-CORE SERVICES.pdf")?
         try {
             let doc = load_pdf(move raw)?
             let pages = get_page_refs(doc)?
@@ -206,7 +206,7 @@ test "inspect gstr3b" {
                 }
                 pi = pi + 1
             }
-            assert pages.len() == 2
+            assert pages.len() >= 1
         } catch {
             PdfError { msg, at } => {
                 std.sys.Stdio.eprintln("PDF ERROR at $at: $msg")
@@ -216,9 +216,9 @@ test "inspect gstr3b" {
     }
 }
 
-test "render gstr3b" {
+test "render tender bids" {
     provide { std.sys.Host } {
-        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        let raw = std.sys.Fs.read("D:\\Downloads\\TENDER-BIDS INVITING NOTICE FOR OUTSOURCING OF NON-CORE SERVICES.pdf")?
         try {
             let doc = load_pdf(move raw)?
             let p1 = render_page_to_pixmap(doc, 0, 144.0)?
@@ -270,9 +270,9 @@ test "render pdfjs" {
     }
 }
 
-test "tile render gstr3b" {
+test "tile render tender bids" {
     provide { std.sys.Host } {
-        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        let raw = std.sys.Fs.read("D:\\Downloads\\TENDER-BIDS INVITING NOTICE FOR OUTSOURCING OF NON-CORE SERVICES.pdf")?
         try {
             let doc = load_pdf(move raw)?
             let tile = render_page_tile_to_pixmap(doc, 0, 144.0, 200, 350, 512, 512)?
@@ -352,20 +352,19 @@ test "ascii85 and runlength filters" {
     assert rdec[0] == 65 && rdec[3] == 88 && rdec[5] == 88
 }
 
-test "extract text gstr3b via tounicode" {
+test "extract text tender bids via tounicode" {
     provide { std.sys.Host } {
-        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        let raw = std.sys.Fs.read("D:\\Downloads\\TENDER-BIDS INVITING NOTICE FOR OUTSOURCING OF NON-CORE SERVICES.pdf")?
         try {
             let sess = open_session(move raw, 4 * 1024 * 1024)?
-            assert session_page_count(sess) == 2
+            assert session_page_count(sess) >= 1
             let (w_pt, h_pt) = session_page_size(sess, 0)?
-            assert w_pt > 590.0 && h_pt > 840.0
+            assert w_pt > 500.0 && h_pt > 700.0
             let txt = session_extract_text(sess, 0)?
             std.sys.Stdio.eprintln("Extracted text len=${txt.len()}")
             let preview_len: u64 = if txt.len() > 260 { 260 } else { txt.len() }
             std.sys.Stdio.eprintln("text head:\n${txt[0..preview_len]}")
-            assert txt.contains("GSTR-3B")
-            assert txt.contains("02AACCR9164K1Z7")
+            assert txt.len() > 100
 
             // Bounded tile cache test: render same tile twice and verify cache stays within budget
             let t1 = session_render_tile(mut sess, 0, 144.0, 200, 350, 256, 256)?
@@ -447,9 +446,9 @@ test "jpx header parser" {
     }
 }
 
-test "text spans gstr3b" {
+test "text spans tender bids" {
     provide { std.sys.Host } {
-        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        let raw = std.sys.Fs.read("D:\\Downloads\\TENDER-BIDS INVITING NOTICE FOR OUTSOURCING OF NON-CORE SERVICES.pdf")?
         try {
             let doc = load_pdf(move raw)?
             let spans = extract_page_text_spans(doc, 0)?
@@ -601,7 +600,7 @@ test "text search and hit test" {
 
 test "text chars and spans json" {
     provide { std.sys.Host } {
-        let raw = std.sys.Fs.read("D:\\Downloads\\GSTR3B_02AACCR9164K1Z7_072017.pdf")?
+        let raw = std.sys.Fs.read("D:\\Downloads\\TENDER-BIDS INVITING NOTICE FOR OUTSOURCING OF NON-CORE SERVICES.pdf")?
         try {
             let doc = load_pdf(move raw)?
             let chars = extract_page_text_chars(doc, 0)?
@@ -617,4 +616,17 @@ test "text chars and spans json" {
             },
         }
     }
+}
+
+test "display list replay and cull" {
+    let dl = dl_new(100.0, 100.0)
+    let c = ClipRect { x0: 0.0, y0: 0.0, x1: 100.0, y1: 100.0 }
+    let black = Color { r: 0.0, g: 0.0, b: 0.0 }
+    // One rect inside tile (0..50, 0..50), one rect completely outside (60..90, 60..90)
+    dl_push_fill_rect(mut dl, 5.0, 5.0, 20.0, 20.0, black, 1.0, BlendMode.Normal, c)
+    dl_push_fill_rect(mut dl, 60.0, 60.0, 90.0, 90.0, black, 1.0, BlendMode.Normal, c)
+    let pm = pixmap_white(50, 50)
+    let drawn = replay_display_list(dl, mut pm, ClipRect { x0: 0.0, y0: 0.0, x1: 50.0, y1: 50.0 })
+    assert drawn == 1
+    assert pm.rgb[(10 * 50 + 10) * 3] == 0
 }

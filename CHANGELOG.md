@@ -2,6 +2,19 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.7.0] - 2026-12-26
+
+### Added
+- **Analytic 256-level signed-area AA (`raster.blood`):** Single-pass trapezoid `area` + `cover` rasterizer for non-zero winding fills (replacing vertical supersampling with continuous exact pixel coverage).
+- **Image XObject `/SMask` compositing (`raster.blood`):** `draw_image_with_smask` decodes and multiplies grayscale soft masks per pixel when drawing RGB/mask images.
+- **Display-list IR (`display_list.blood`):** `DrawCmd`, `DisplayList`, `replay_display_list` (with early bbox culling), and `fill_span_u8` fast horizontal blitter.
+- **Real embedded font metrics (`text.blood`, `raster.blood`):** `FontMetrics`, `load_font_metrics` (Simple `/Widths` + `/FirstChar` and CID `/W` ranges), and `font_metrics_lookup` wired into both text-span extraction and glyph rendering.
+- **Differential visual regression oracle (`scripts/diff_mupdf.py`):** Compares rendered PNGs pixel-by-pixel against MuPDF (`MAE` and tolerance match percentage).
+
+### Fixed
+- **Indirect `/DescendantFonts` resolution (`raster.blood`):** Resolved indirect xref references for `Type0` `/DescendantFonts` arrays so embedded TrueType fonts load reliably instead of falling back to vector stroke glyphs.
+- Replaced personal local test PDF references in `lib.blood` with a public document; `blood test` passes 27/27.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

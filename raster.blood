@@ -457,13 +457,132 @@ fn fill_segments_aa(mut pm: Pixmap, segs: [Seg], col: Color, alpha: f64, even_od
     let x_end: i64 = if max_x + 1.0 >= pm.width.to_f64() { pm.width.to_i64() - 1 } else { max_x.to_i64() }
     if x_end < x_start || y_end < y_start { return () }
     let span_w = (x_end - x_start + 1).to_u64()
+    let span_h = (y_end - y_start + 1).to_u64()
+    let x_start_f = x_start.to_f64()
+
+    // Fast exact 256-level analytic signed-area coverage for non-zero winding (ftgrays / tiny-skia algorithm).
+    // Replaces 8x vertical supersampling with 1 pass over segments and continuous geometric pixel coverage.
+    if !even_odd {
+        let cell_n = span_w * span_h
+        let covers: Vec<f64> = Vec.with_capacity<f64>(cell_n)
+        let areas: Vec<f64> = Vec.with_capacity<f64>(cell_n)
+        let ci: u64 = 0
+        while ci < cell_n {
+            covers.push(0.0)
+            areas.push(0.0)
+            ci = ci + 1
+        }
+        let ei: u64 = 0
+        while ei < segs.len() {
+            let s = segs[ei]
+            let y0 = s.y0
+            let y1 = s.y1
+            let x0 = s.x0
+            let x1 = s.x1
+            let dy_tot = y1 - y0
+            if dy_tot != 0.0 {
+                let sign: f64 = if dy_tot > 0.0 { 1.0 } else { -1.0 }
+                // Ensure downward traversal (sy0 < sy1) for clean row stepping
+                let sx0 = if dy_tot > 0.0 { x0 } else { x1 }
+                let sy0 = if dy_tot > 0.0 { y0 } else { y1 }
+                let sx1 = if dy_tot > 0.0 { x1 } else { x0 }
+                let sy1 = if dy_tot > 0.0 { y1 } else { y0 }
+                let inv_dy = (sx1 - sx0) / (sy1 - sy0)
+                let ry0 = sy0.to_i64()
+                let ry1 = sy1.to_i64()
+                if ry0 < y_start { ry0 = y_start }
+                if ry1 > y_end { ry1 = y_end }
+                let ry = ry0
+                while ry <= ry1 {
+                    let top = ry.to_f64()
+                    let bot = top + 1.0
+                    let cy0 = if sy0 > top { sy0 } else { top }
+                    let cy1 = if sy1 < bot { sy1 } else { bot }
+                    let h_sub = cy1 - cy0
+                    if h_sub > 0.0 {
+                        let cx0 = sx0 + (cy0 - sy0) * inv_dy
+                        let cx1 = sx0 + (cy1 - sy0) * inv_dy
+                        let row_off = (ry - y_start).to_u64() * span_w
+                        let h_signed = h_sub * sign
+                        let cmin = if cx0 < cx1 { cx0 } else { cx1 }
+                        let cmax = if cx0 < cx1 { cx1 } else { cx0 }
+                        let ix0 = cmin.to_i64()
+                        let ix1 = cmax.to_i64()
+                        if ix0 == ix1 {
+                            let col_i = ix0 - x_start
+                            if col_i >= 0 && col_i.to_u64() < span_w {
+                                let cell = row_off + col_i.to_u64()
+                                let x_mid = (cx0 + cx1) * 0.5 - ix0.to_f64()
+                                covers[cell] = covers[cell] + h_signed
+                                areas[cell] = areas[cell] + h_signed * (1.0 - x_mid)
+                            } else if col_i < 0 {
+                                covers[row_off] = covers[row_off] + h_signed
+                                areas[row_off] = areas[row_off] + h_signed
+                            }
+                        } else {
+                            // Split trapezoid across each integer column crossed in this row
+                            let dx_seg = cx1 - cx0
+                            let left_x = if dx_seg > 0.0 { cx0 } else { cx1 }
+                            let right_x = if dx_seg > 0.0 { cx1 } else { cx0 }
+                            let inv_dx = h_signed / (right_x - left_x)
+                            let ix = left_x.to_i64()
+                            let ix_last = right_x.to_i64()
+                            if ix_last > x_end { ix_last = x_end }
+                            while ix <= ix_last {
+                                let px_l = ix.to_f64()
+                                let px_r = px_l + 1.0
+                                let ol = if left_x > px_l { left_x } else { px_l }
+                                let or = if right_x < px_r { right_x } else { px_r }
+                                if or > ol {
+                                    let dh = (or - ol) * inv_dx
+                                    let col_i = ix - x_start
+                                    if col_i >= 0 && col_i.to_u64() < span_w {
+                                        let cell = row_off + col_i.to_u64()
+                                        let x_mid = (ol + or) * 0.5 - px_l
+                                        covers[cell] = covers[cell] + dh
+                                        areas[cell] = areas[cell] + dh * (1.0 - x_mid)
+                                    } else if col_i < 0 {
+                                        covers[row_off] = covers[row_off] + dh
+                                        areas[row_off] = areas[row_off] + dh
+                                    }
+                                }
+                                ix = ix + 1
+                            }
+                        }
+                    }
+                    ry = ry + 1
+                }
+            }
+            ei = ei + 1
+        }
+        let r_i: u64 = 0
+        while r_i < span_h {
+            let yu = (y_start + r_i.to_i64()).to_u64()
+            let row_off = r_i * span_w
+            let acc: f64 = 0.0
+            let cx: u64 = 0
+            while cx < span_w {
+                let cell = row_off + cx
+                let cov_val = acc + areas[cell]
+                acc = acc + covers[cell]
+                let c_abs = if cov_val < 0.0 { -cov_val } else { cov_val }
+                if c_abs > 0.002 {
+                    let c_clamped = if c_abs > 1.0 { 1.0 } else { c_abs }
+                    blend_pixel_clipped(mut pm, (x_start + cx.to_i64()).to_u64(), yu, col, alpha * c_clamped, clip)
+                }
+                cx = cx + 1
+            }
+            r_i = r_i + 1
+        }
+        return ()
+    }
+
     let cov: Vec<f64> = Vec.with_capacity<f64>(span_w)
     let k: u64 = 0
     while k < span_w { cov.push(0.0); k = k + 1 }
 
-    let samples: u64 = 4
+    let samples: u64 = 8
     let sample_w = 1.0 / samples.to_f64()
-    let x_start_f = x_start.to_f64()
     let y = y_start
     while y <= y_end {
         let ci: u64 = 0
@@ -737,7 +856,9 @@ pub struct FontEntry {
     pub is_cid: bool,
     pub cid_to_gid: Vec<u8>,
     pub tounicode: Option<ToUnicodeMap>,
+    pub first_char: u64,
     pub widths: Vec<f64>,
+    pub cid_widths: Map<u64, f64>,
 }
 
 pub struct GsEntry {
@@ -913,7 +1034,9 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                         if st == "Type0" {
                                                             is_cid = true
                                                             match dict_get(fdef, "DescendantFonts") {
-                                                                Option.Some(PdfObj.Array(df)) => {
+                                                                Option.Some(dfo) => {
+                                                                    match resolve(doc, dfo.clone())? {
+                                                                    PdfObj.Array(df) => {
                                                                     if df.len() > 0 {
                                                                         match resolve(doc, df[0].clone())? {
                                                                             PdfObj.Dict(cfd) => {
@@ -949,8 +1072,11 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                             _ => (),
                                                                         }
                                                                     }
+                                                                    },
+                                                                    _ => (),
+                                                                    }
                                                                 },
-                                                                _ => (),
+                                                                Option.None => (),
                                                             }
                                                         } else {
                                                             match dict_get(fdef, "FontDescriptor") {
@@ -977,14 +1103,27 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                             },
                                             _ => (),
                                         }
-                                        let empty_w: Vec<f64> = []
+                                        let fm_first: u64 = 0
+                                        let fm_widths: Vec<f64> = []
+                                        let fm_cid: Map<u64, f64> = Map.new()
+                                        match resolve(doc, fd[fi].val.clone())? {
+                                            PdfObj.Dict(fdef_m) => {
+                                                let fm = load_font_metrics(doc, fdef_m)?
+                                                fm_first = fm.first_char
+                                                fm_widths = fm.widths
+                                                fm_cid = fm.cid_map
+                                            },
+                                            _ => (),
+                                        }
                                         fonts.push(FontEntry {
                                             name: fname,
                                             ttf: loaded_ttf,
                                             is_cid: is_cid,
                                             cid_to_gid: cid_map,
                                             tounicode: tounicode_opt,
-                                            widths: empty_w,
+                                            first_char: fm_first,
+                                            widths: fm_widths,
+                                            cid_widths: fm_cid,
                                         })
                                         fi = fi + 1
                                     }
@@ -1039,6 +1178,80 @@ fn sample_image_bilinear(img: DecodedImage, fx: f64, fy: f64) -> (f64, f64, f64,
                 a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11,
             )
         },
+    }
+}
+
+fn draw_image_with_smask(
+    mut pm: Pixmap,
+    img: DecodedImage,
+    is_mask: bool,
+    smask: DecodedImage,
+    gs: GState,
+    viewport: Mat,
+) {
+    let m = mat_mul(gs.ctm, viewport)
+    let inv_opt = mat_invert(m)
+    let inv = match inv_opt {
+        Option.Some(im) => im,
+        Option.None => return (),
+    }
+    let (p0x, p0y) = mat_apply(m, 0.0, 0.0)
+    let (p1x, p1y) = mat_apply(m, 1.0, 0.0)
+    let (p2x, p2y) = mat_apply(m, 1.0, 1.0)
+    let (p3x, p3y) = mat_apply(m, 0.0, 1.0)
+    let min_x = p0x
+    let max_x = p0x
+    let min_y = p0y
+    let max_y = p0y
+    if p1x < min_x { min_x = p1x }
+    if p2x < min_x { min_x = p2x }
+    if p3x < min_x { min_x = p3x }
+    if p1x > max_x { max_x = p1x }
+    if p2x > max_x { max_x = p2x }
+    if p3x > max_x { max_x = p3x }
+    if p1y < min_y { min_y = p1y }
+    if p2y < min_y { min_y = p2y }
+    if p3y < min_y { min_y = p3y }
+    if p1y > max_y { max_y = p1y }
+    if p2y > max_y { max_y = p2y }
+    if p3y > max_y { max_y = p3y }
+    if min_x < gs.clip.x0 { min_x = gs.clip.x0 }
+    if max_x > gs.clip.x1 { max_x = gs.clip.x1 }
+    if min_y < gs.clip.y0 { min_y = gs.clip.y0 }
+    if max_y > gs.clip.y1 { max_y = gs.clip.y1 }
+    if min_x < 0.0 { min_x = 0.0 }
+    if min_y < 0.0 { min_y = 0.0 }
+    if max_x > (pm.width - 1).to_f64() { max_x = (pm.width - 1).to_f64() }
+    if max_y > (pm.height - 1).to_f64() { max_y = (pm.height - 1).to_f64() }
+    if max_x < min_x || max_y < min_y { return () }
+    let x0 = min_x.to_i64()
+    let x1 = max_x.to_i64()
+    let y0 = min_y.to_i64()
+    let y1 = max_y.to_i64()
+    let iw = img.width.to_f64()
+    let ih = img.height.to_f64()
+    let mw = smask.width.to_f64()
+    let mh = smask.height.to_f64()
+    let y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            let (u, v) = mat_apply(inv, x.to_f64() + 0.5, y.to_f64() + 0.5)
+            if u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0 {
+                let (mr, _, _, _) = sample_image_bilinear(smask, u * mw, (1.0 - v) * mh)
+                let ma = clamp01(mr)
+                if ma > 0.001 {
+                    let (r, g, b, a) = sample_image_bilinear(img, u * iw, (1.0 - v) * ih)
+                    if is_mask {
+                        blend_pixel_clipped(mut pm, x.to_u64(), y.to_u64(), gs.fill, gs.fill_alpha * a * ma, gs.clip)
+                    } else {
+                        blend_pixel_clipped(mut pm, x.to_u64(), y.to_u64(), Color { r: r, g: g, b: b }, gs.fill_alpha * ma, gs.clip)
+                    }
+                }
+            }
+            x = x + 1
+        }
+        y = y + 1
     }
 }
 
@@ -1194,7 +1407,19 @@ fn draw_text_bytes(
                     }
                     ttf_lookup_gid(ttf, mapped_cp)
                 }
-                let (unit_segs, adv) = glyph_cache_get_or_load(mut cache, fidx, ttf, gid)
+                let (unit_segs, hmtx_adv) = glyph_cache_get_or_load(mut cache, fidx, ttf, gid)
+                let adv = hmtx_adv
+                if fentry.is_cid {
+                    match fentry.cid_widths.lookup(code) {
+                        Option.Some(cw) => { if cw > 0.0 { adv = cw / 1000.0 } },
+                        Option.None => (),
+                    }
+                } else if fentry.widths.len() > 0 && code >= fentry.first_char {
+                    let wi = code - fentry.first_char
+                    if wi < fentry.widths.len() && fentry.widths[wi] > 0.0 {
+                        adv = fentry.widths[wi] / 1000.0
+                    }
+                }
                 if gs.render_mode != 3 && unit_segs.len() > 0 {
                     let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
                     let m = mat_mul(mat_mul(mat_mul(trm, tm), gs.ctm), viewport)
@@ -1332,7 +1557,31 @@ fn execute_xobject(
                             },
                         }
                         match img_opt {
-                            Option.Some(img) => draw_image_to_pixmap(mut pm, img, is_mask, parent_gs, viewport),
+                            Option.Some(img) => {
+                                let smask_opt: Option<DecodedImage> = match dict_get(dict, "SMask") {
+                                    Option.Some(smo) => {
+                                        match resolve(doc, smo.clone())? {
+                                            PdfObj.Stream { dict: sdict, data_start: sstart, data_len: slen } => {
+                                                let sw = match dict_get_int(sdict, "Width") { Option.Some(x) => x.to_u64(), Option.None => 0 }
+                                                let sh = match dict_get_int(sdict, "Height") { Option.Some(x) => x.to_u64(), Option.None => 0 }
+                                                let sbpc = match dict_get_int(sdict, "BitsPerComponent") { Option.Some(x) => x.to_u64(), Option.None => 8 }
+                                                if sw > 0 && sh > 0 {
+                                                    let sdec = decode_stream_raw(doc.bytes, sdict, sstart, slen)?
+                                                    Option.Some(decode_raw_image(sdec, sw, sh, sbpc, "DeviceGray", false))
+                                                } else {
+                                                    Option.None
+                                                }
+                                            },
+                                            _ => Option.None,
+                                        }
+                                    },
+                                    Option.None => Option.None,
+                                }
+                                match smask_opt {
+                                    Option.Some(sm) => draw_image_with_smask(mut pm, img, is_mask, sm, parent_gs, viewport),
+                                    Option.None => draw_image_to_pixmap(mut pm, img, is_mask, parent_gs, viewport),
+                                }
+                            },
                             Option.None => (),
                         }
                     } else if st == "Form" {
