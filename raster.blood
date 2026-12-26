@@ -1747,8 +1747,27 @@ fn execute_xobject(
                                                 let sh = match dict_get_int(sdict, "Height") { Option.Some(x) => x.to_u64(), Option.None => 0 }
                                                 let sbpc = match dict_get_int(sdict, "BitsPerComponent") { Option.Some(x) => x.to_u64(), Option.None => 8 }
                                                 if sw > 0 && sh > 0 {
-                                                    let sdec = get_stream_bytes(doc, smo.clone())?
-                                                    Option.Some(decode_raw_image(sdec, sw, sh, sbpc, "DeviceGray", false))
+                                                    let sf = match dict_get_name(sdict, "Filter") {
+                                                        Option.Some(fnm) => fnm.clone(),
+                                                        Option.None => match dict_get(sdict, "Filter") {
+                                                            Option.Some(PdfObj.Array(arr)) => {
+                                                                if arr.len() > 0 {
+                                                                    match arr[0] { PdfObj.Name(fnm) => fnm.clone(), _ => "" }
+                                                                } else { "" }
+                                                            },
+                                                            _ => "",
+                                                        },
+                                                    }
+                                                    if sf == "JPXDecode" {
+                                                        decode_jpx_image(doc.bytes[sstart..(sstart + slen)])
+                                                    } else {
+                                                        try {
+                                                            let sdec = get_stream_bytes(doc, smo.clone())?
+                                                            Option.Some(decode_raw_image(sdec, sw, sh, sbpc, "DeviceGray", false))
+                                                        } catch {
+                                                            PdfError { .. } => Option.None,
+                                                        }
+                                                    }
                                                 } else {
                                                     Option.None
                                                 }

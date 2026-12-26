@@ -828,3 +828,41 @@ test "writer form field escape and append" {
     writer_update_form_field(mut w, 2, 0, "Name", "A(B)")
     assert w.updates.len() == 1
 }
+
+test "jpx idwt 9-7 2d preserves shape" {
+    let data: Vec<f64> = [10.0, 20.0, 30.0, 40.0]
+    jpx_idwt_97_2d(mut data, 2, 2)
+    assert data.len() == 4
+}
+
+test "jpx codestream parse and decode pipeline" {
+    // Minimal raw J2K codestream: SOC + SIZ(4x4, 1 comp, 8-bit) + COD(5-3) + SOT + SOD + payload + EOC
+    let cs: Vec<u8> = [
+        0xFF, 0x4F, // SOC
+        0xFF, 0x51, 0x00, 0x29, 0x00, 0x00, // SIZ len=41, Rsiz=0
+        0x00, 0x00, 0x00, 0x04, // Xsiz=4
+        0x00, 0x00, 0x00, 0x04, // Ysiz=4
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // XOsiz, YOsiz
+        0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, // XTsiz, YTsiz
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // XTOsiz, YTOsiz
+        0x00, 0x01, 0x07, 0x01, 0x01, // Csiz=1, Ssiz=7 (8-bit unsigned), XRsiz=1, YRsiz=1
+        0xFF, 0x52, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x04, 0x04, 0x00, 0x01, // COD 5-3
+        0xFF, 0x93, // SOD
+        0x00, 0x00, 0x00, 0x00, // payload
+        0xFF, 0xD9, // EOC
+    ]
+    let info_opt = parse_jpx_codestream(cs)
+    match info_opt {
+        Option.Some(info) => {
+            assert info.width == 4 && info.height == 4 && info.components == 1 && info.reversible
+        },
+        Option.None => assert false,
+    }
+    let img_opt = decode_jpx_image(cs)
+    match img_opt {
+        Option.Some(img) => {
+            assert img.width == 4 && img.height == 4
+        },
+        Option.None => assert false,
+    }
+}
