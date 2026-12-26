@@ -367,3 +367,20 @@ pub fn cff_lookup_gid_by_cid(d: [u8], charset_off: u64, num_glyphs: u64, cid: u6
     }
     Option.None
 }
+
+// Type 2 CharString subroutine index bias (CFF specification §16).
+pub fn cff_subr_bias(count: u64) -> i64 {
+    if count < 1240 { 107 }
+    else if count < 33900 { 1131 }
+    else { 32768 }
+}
+
+// Locate the Global Subr INDEX in a CFF binary (follows Name, TopDict, and String INDEXes).
+pub fn cff_find_gsubrs_index(d: [u8]) -> Option<CffIndex> {
+    if d.len() < 4 { return Option.None }
+    let hdr_size = d[2].to_u64()
+    let name_idx = parse_cff_index(d, hdr_size)?
+    let top_idx = parse_cff_index(d, name_idx.end_pos)?
+    let str_idx = parse_cff_index(d, top_idx.end_pos)?
+    parse_cff_index(d, str_idx.end_pos)
+}

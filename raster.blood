@@ -2202,40 +2202,60 @@ fn execute_xobject(
                             Option.None => false,
                         }
                         if is_trans_group && fgs.fill_alpha < 0.999 && pm.channels == 3 && pm.width <= 4096 && pm.height <= 4096 {
-                            let group_pm = pixmap_white(pm.width, pm.height)
-                            execute_content_stream(doc, mut group_pm, stream_bytes, fgs, use_fonts, use_gs, use_xobjs, fshadings, mut cache, viewport, depth + 1)?
-                            let alpha = fgs.fill_alpha
                             let gy0 = if fgs.clip.y0 > 0.0 { fgs.clip.y0.to_u64() } else { 0 }
                             let gx0 = if fgs.clip.x0 > 0.0 { fgs.clip.x0.to_u64() } else { 0 }
                             let gy1 = if fgs.clip.y1 < pm.height.to_f64() { fgs.clip.y1.to_u64() + 1 } else { pm.height }
                             let gx1 = if fgs.clip.x1 < pm.width.to_f64() { fgs.clip.x1.to_u64() + 1 } else { pm.width }
-                            let y = gy0
-                            while y < gy1 && y < pm.height {
-                                let x = gx0
-                                while x < gx1 && x < pm.width {
-                                    let idx = (y * pm.width + x) * 3
-                                    let sr = group_pm.rgb[idx].to_f64() / 255.0
-                                    let sg = group_pm.rgb[idx + 1].to_f64() / 255.0
-                                    let sb = group_pm.rgb[idx + 2].to_f64() / 255.0
-                                    // Skip untouched white background pixels for speed
-                                    if sr < 0.999 || sg < 0.999 || sb < 0.999 {
-                                        let dr = pm.rgb[idx].to_f64() / 255.0
-                                        let dg = pm.rgb[idx + 1].to_f64() / 255.0
-                                        let db = pm.rgb[idx + 2].to_f64() / 255.0
-                                        let sm_a: f64 = 1.0
-                                        let (cr, cg, cb, _) = blend_group_composite(
-                                            BlendMode.Normal, dr, dg, db, 1.0, sr, sg, sb, alpha, sm_a,
-                                        )
-                                        let r8 = (cr * 255.0 + 0.5).to_i64()
-                                        let g8 = (cg * 255.0 + 0.5).to_i64()
-                                        let b8 = (cb * 255.0 + 0.5).to_i64()
-                                        pm.rgb[idx] = if r8 < 0 { 0u8 } else if r8 > 255 { 255u8 } else { r8.to_u8() }
-                                        pm.rgb[idx + 1] = if g8 < 0 { 0u8 } else if g8 > 255 { 255u8 } else { g8.to_u8() }
-                                        pm.rgb[idx + 2] = if b8 < 0 { 0u8 } else if b8 > 255 { 255u8 } else { b8.to_u8() }
-                                    }
-                                    x = x + 1
+                            if gy1 > pm.height { gy1 = pm.height }
+                            if gx1 > pm.width { gx1 = pm.width }
+                            if gx1 > gx0 && gy1 > gy0 {
+                                let gw = gx1 - gx0
+                                let gh = gy1 - gy0
+                                let group_pm = pixmap_white(gw, gh)
+                                let g_vp = Mat {
+                                    a: viewport.a, b: viewport.b, c: viewport.c, d: viewport.d,
+                                    e: viewport.e - gx0.to_f64(),
+                                    f: viewport.f - gy0.to_f64(),
                                 }
-                                y = y + 1
+                                let g_clip = ClipRect {
+                                    x0: fgs.clip.x0 - gx0.to_f64(),
+                                    y0: fgs.clip.y0 - gy0.to_f64(),
+                                    x1: fgs.clip.x1 - gx0.to_f64(),
+                                    y1: fgs.clip.y1 - gy0.to_f64(),
+                                }
+                                let g_gs = fgs.clone()
+                                g_gs.clip = g_clip
+                                execute_content_stream(doc, mut group_pm, stream_bytes, g_gs, use_fonts, use_gs, use_xobjs, fshadings, mut cache, g_vp, depth + 1)?
+                                let alpha = fgs.fill_alpha
+                                let ly: u64 = 0
+                                while ly < gh {
+                                    let lx: u64 = 0
+                                    while lx < gw {
+                                        let gidx = (ly * gw + lx) * 3
+                                        let sr = group_pm.rgb[gidx].to_f64() / 255.0
+                                        let sg = group_pm.rgb[gidx + 1].to_f64() / 255.0
+                                        let sb = group_pm.rgb[gidx + 2].to_f64() / 255.0
+                                        // Skip untouched white background pixels for speed
+                                        if sr < 0.999 || sg < 0.999 || sb < 0.999 {
+                                            let idx = ((gy0 + ly) * pm.width + (gx0 + lx)) * 3
+                                            let dr = pm.rgb[idx].to_f64() / 255.0
+                                            let dg = pm.rgb[idx + 1].to_f64() / 255.0
+                                            let db = pm.rgb[idx + 2].to_f64() / 255.0
+                                            let sm_a: f64 = 1.0
+                                            let (cr, cg, cb, _) = blend_group_composite(
+                                                BlendMode.Normal, dr, dg, db, 1.0, sr, sg, sb, alpha, sm_a,
+                                            )
+                                            let r8 = (cr * 255.0 + 0.5).to_i64()
+                                            let g8 = (cg * 255.0 + 0.5).to_i64()
+                                            let b8 = (cb * 255.0 + 0.5).to_i64()
+                                            pm.rgb[idx] = if r8 < 0 { 0u8 } else if r8 > 255 { 255u8 } else { r8.to_u8() }
+                                            pm.rgb[idx + 1] = if g8 < 0 { 0u8 } else if g8 > 255 { 255u8 } else { g8.to_u8() }
+                                            pm.rgb[idx + 2] = if b8 < 0 { 0u8 } else if b8 > 255 { 255u8 } else { b8.to_u8() }
+                                        }
+                                        lx = lx + 1
+                                    }
+                                    ly = ly + 1
+                                }
                             }
                         } else {
                             execute_content_stream(doc, mut pm, stream_bytes, fgs, use_fonts, use_gs, use_xobjs, fshadings, mut cache, viewport, depth + 1)?
@@ -2735,8 +2755,9 @@ pub fn page_size_pt(doc: PdfDoc, page_index: u64) -> (f64, f64) fails { PdfError
     if rot == 90 || rot == 270 { (h, w) } else { (w, h) }
 }
 
-fn render_page_tile_impl(
+fn render_page_tile_with_pages(
     doc: PdfDoc,
+    pages: [ObjRef],
     page_index: u64,
     dpi: f64,
     tile_x: u64,
@@ -2748,7 +2769,6 @@ fn render_page_tile_impl(
     if tile_w == 0 || tile_h == 0 || tile_w > 16384 || tile_h > 16384 {
         fail PdfError { msg: "invalid page dimensions", at: 0 }
     }
-    let pages = get_page_refs(doc)?
     if page_index >= pages.len() {
         fail PdfError { msg: "page index out of range", at: 0 }
     }
@@ -2905,6 +2925,20 @@ fn render_page_annotations(
     }
 }
 
+fn render_page_tile_impl(
+    doc: PdfDoc,
+    page_index: u64,
+    dpi: f64,
+    tile_x: u64,
+    tile_y: u64,
+    tile_w: u64,
+    tile_h: u64,
+    rgba: bool,
+) -> Pixmap fails { PdfError } {
+    let pages = get_page_refs(doc)?
+    render_page_tile_with_pages(doc, pages, page_index, dpi, tile_x, tile_y, tile_w, tile_h, rgba)?
+}
+
 pub fn render_page_tile_to_pixmap(
     doc: PdfDoc,
     page_index: u64,
@@ -2929,8 +2963,24 @@ pub fn render_page_tile_to_rgba(
     render_page_tile_impl(doc, page_index, dpi, tile_x, tile_y, tile_w, tile_h, true)?
 }
 
+fn page_size_with_pages(doc: PdfDoc, pages: [ObjRef], page_index: u64) -> (f64, f64) fails { PdfError } {
+    if page_index >= pages.len() {
+        fail PdfError { msg: "page index out of range", at: 0 }
+    }
+    let pobj = get_object(doc, pages[page_index].num)?
+    let pd = match pobj {
+        PdfObj.Dict(d) => d,
+        _ => fail PdfError { msg: "page not a dict", at: 0 },
+    }
+    let (x0, y0, x1, y1, rot) = page_box_and_rotate(doc, pd)?
+    let w = x1 - x0
+    let h = y1 - y0
+    if rot == 90 || rot == 270 { (h, w) } else { (w, h) }
+}
+
 pub fn render_page_to_rgba(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fails { PdfError } {
-    let (w_pt, h_pt) = page_size_pt(doc, page_index)?
+    let pages = get_page_refs(doc)?
+    let (w_pt, h_pt) = page_size_with_pages(doc, pages, page_index)?
     if w_pt <= 0.0 || h_pt <= 0.0 || w_pt > 1_000_000.0 || h_pt > 1_000_000.0 {
         fail PdfError { msg: "invalid page dimensions", at: 0 }
     }
@@ -2951,11 +3001,12 @@ pub fn render_page_to_rgba(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fai
     if pw == 0 || ph == 0 {
         fail PdfError { msg: "invalid page dimensions", at: 0 }
     }
-    render_page_tile_impl(doc, page_index, eff_dpi, 0, 0, pw, ph, true)?
+    render_page_tile_with_pages(doc, pages, page_index, eff_dpi, 0, 0, pw, ph, true)?
 }
 
 pub fn render_page_to_pixmap(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fails { PdfError } {
-    let (w_pt, h_pt) = page_size_pt(doc, page_index)?
+    let pages = get_page_refs(doc)?
+    let (w_pt, h_pt) = page_size_with_pages(doc, pages, page_index)?
     if w_pt <= 0.0 || h_pt <= 0.0 || w_pt > 1_000_000.0 || h_pt > 1_000_000.0 {
         fail PdfError { msg: "invalid page dimensions", at: 0 }
     }
@@ -2977,7 +3028,7 @@ pub fn render_page_to_pixmap(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap f
     if pw == 0 || ph == 0 {
         fail PdfError { msg: "invalid page dimensions", at: 0 }
     }
-    render_page_tile_to_pixmap(doc, page_index, eff_dpi, 0, 0, pw, ph)?
+    render_page_tile_with_pages(doc, pages, page_index, eff_dpi, 0, 0, pw, ph, false)?
 }
 
 // ============================================================
@@ -3085,7 +3136,7 @@ pub fn session_render_tile(
         }
         i = i + 1
     }
-    let pm = render_page_tile_to_pixmap(s.doc, page_index, dpi, tile_x, tile_y, tile_w, tile_h)?
+    let pm = render_page_tile_with_pages(s.doc, s.pages, page_index, dpi, tile_x, tile_y, tile_w, tile_h, false)?
     let cost = pm.rgb.len()
     if s.max_cache_bytes > 0 && cost <= s.max_cache_bytes {
         while s.used_cache_bytes + cost > s.max_cache_bytes && s.tiles.len() > 0 {
@@ -3130,7 +3181,7 @@ pub fn session_render_tile_rgba(
         }
         i = i + 1
     }
-    let pm = render_page_tile_to_rgba(s.doc, page_index, dpi, tile_x, tile_y, tile_w, tile_h)?
+    let pm = render_page_tile_with_pages(s.doc, s.pages, page_index, dpi, tile_x, tile_y, tile_w, tile_h, true)?
     let cost = pm.rgb.len()
     if s.max_cache_bytes > 0 && cost <= s.max_cache_bytes {
         while s.used_cache_bytes + cost > s.max_cache_bytes && s.tiles.len() > 0 {

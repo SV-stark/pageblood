@@ -238,16 +238,18 @@ The test suite (`71` tests) covers stream filters, XRef repair, color spaces, st
 
 ### 1. Visual Fidelity
 - [x] **Core transparency, `/SMask` & clipping:** Offscreen Form transparency groups, `/SMask` luminosity modulation helper, and `ClipMask` coverage primitives (`apply_form_smask_luminosity`, `clip_mask_intersect`).
-- [x] **Complex fonts & scripts:** `/ToUnicode` → `shape_codepoints_ctl` decoding wired in `draw_text_bytes`, `Standard-14` AFM width fallback (`std14_afm_width`), `CIDFontType0` (`FontFile3` / CFF) charset loading + 2-byte `Identity-H` CIDs, and bundled `15.6 KB` Apache-2.0 `Tinos` serif fallback + opt-in OS font substitution.
+- [x] **Complex fonts & scripts:** `/ToUnicode` → `shape_codepoints_ctl` decoding wired in `draw_text_bytes`, resolved `/BaseFont` passed to `std14_afm_width` for exact Times/Courier/Helvetica AFM widths, `CIDFontType0` (`FontFile3` / CFF) charset loading + 2-byte `Identity-H` CIDs, and bundled `15.6 KB` Apache-2.0 `Tinos` serif fallback + opt-in OS font substitution.
+- [x] **Exact pixel dimensions:** MuPDF-matching `ceil` rounding (`+ 0.999`) eliminating 1 px width/height drift.
 - [x] **Color accuracy:** `ICCBased` TRC gamma + 3×3 matrix evaluation wired into `cs_eval_color`.
 - [x] **Shadings & patterns:** Type 4/5 mesh decoders, `eval_coons_patch` / `render_coons_patch` (Type 6/7), and `render_tiling_pattern_fill` (`/PatternType 1`).
 - [x] **Visual diff CI:** `.github/workflows/visual-diff.yml` running MuPDF MAE pixel diff + fuzz smoke test on push/PR.
 - [ ] **Remaining deep parity:** Full multi-tile EBCOT Tier-2 JPX, JBIG2 halftone/text parity, progressive JPEG (`SOF2`) multi-scan IDCT, full CCITT G3 2D tables, and CFF/Type 1 `callsubr`/`callgsubr` execution.
 
 ### 2. Performance & Scalability
+- [x] **Hoisted CFF & opaque span fast path:** Parsed `CffIndex` + `charset` once per `FontEntry`, pre-reserved `Vec` capacities in `decode_type2_charstring`, and routed opaque `fill_rect_fast` fills through `fill_span_u8` (**up to `4.37×` faster** on real-world pages, `146 ms` vs MuPDF's `152.7 ms` on text-heavy 144 DPI pages).
 - [x] **DisplayList IR & AssetCache primitives:** `display_list.blood` and `AssetCache` on `PdfSession`.
 - [x] **Struct hygiene:** Removed `@derive(Copy)` from 264-byte `GState` (**`0` `blood lint` advice items**).
-- [ ] **Remaining speedups:** Full zero-reparse `DisplayList` replay inside `render_page_tile_impl`, async first-frame startup in `pageblood-gui`, and lazy page-tree indexing for 1,000+ page PDFs.
+- [ ] **Remaining speedups:** Full zero-reparse `DisplayList` replay inside `render_page_tile_impl`, decoded font/image XObject reuse across repeated `/Do` calls, async first-frame startup in `pageblood-gui`, and cached `get_page_refs` / lazy page-tree indexing for 1,000+ page PDFs.
 
 ### 3. Real-World App Features
 - [x] **Annotations & writer primitives:** `writer_update_form_field`, `writer_add_text_note_annot`, `writer_add_highlight_annot`, and token-level redaction (`redact_content_ops`).
@@ -265,12 +267,12 @@ The test suite (`71` tests) covers stream filters, XRef repair, color spaces, st
 - [x] **Adversarial corpus safety:** **`0` crashes** across `496` `Xero-Team/zpdf` malformed/adversarial PDFs.
 - [ ] **Optional PDF 2.0:** `BrotliDecode` (RFC 7932) for experimental PDF 2.0 xref streams.
 
-### Highest-ROI Sequence
-1. Visual fidelity diff CI (MuPDF MAE on `pdf.js` / `PyMuPDF`).
-2. Wire `display_list.blood` + XObject/image cache into `PdfSession`.
-3. Font fidelity (`ToUnicode` → CTL shaping, Standard-14 AFM widths, real TTF hinting slices).
-4. Full `/SMask` + `ClipMask` (`W`/`W*`) + tiling patterns.
-5. Thin C ABI (`pageblood-c`) + `mutool`-style CLI.
+### Next Highest-ROI Milestones
+1. Cache decoded font/image XObjects + `get_page_refs` on `PdfSession` (eliminates repeated `/Do` decodes & speeds up 1,000+ page PDFs).
+2. Wire zero-reparse `DisplayList` replay inside `render_page_tile_impl` + tight `/BBox`-sized offscreen `group_pm`.
+3. Async first-frame startup in `pageblood-gui` (target `~240 ms` warm launch matching SumatraPDF).
+4. Full multi-tile EBCOT JPX, JBIG2 text/halftone, progressive JPEG (`SOF2`), and CFF/Type 1 subroutines.
+5. Prebuilt `pageblood-c` shared-library releases + `merge` CLI command + X.509/PKCS#7 signature verification.
 
 </details>
 
