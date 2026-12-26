@@ -147,6 +147,24 @@ The test suite covers stream filters, XRef repair, color spaces, standard encodi
 
 ---
 
+## Performance Comparison
+
+Desktop GUI launch and memory benchmark on Windows opening a 15-page, `0.43 MB` PDF (1 cold run + 3 warm runs per viewer, polling for `MainWindowHandle != 0` every `15 ms`, settled RAM summed across child processes after `1.0–1.2 s`):
+
+| Viewer | Binary Size | Cold Launch | Warm Median | Warm Runs | Working Set RAM | Private RAM | Processes |
+| :--- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| **`pageblood_gui.exe`** | **`1.90 MB`** | `1,028 ms` | `737 ms` | `564 / 737 / 825 ms` | **`79.7 MB`** | **`86.5 MB`** | `1` |
+| **SumatraPDF** | `10.56 MB` | `360 ms` | **`240 ms`** | `234 / 240 / 243 ms` | `216.3 MB` | `137.3 MB` | `1` |
+| **Adobe Acrobat DC** | `6.12 MB`* | `2,277 ms` | `1,759 ms` | `1,620 / 1,759 / 1,847 ms` | `224.7 MB` | `147.2 MB` | `2` |
+
+*\*Acrobat's `6.12 MB` is the `Acrobat.exe` launcher only; the full install relies on shared DLLs/runtimes.*
+
+- **`5.6×` smaller binary** than SumatraPDF (`1.90 MB` vs `10.56 MB`).
+- **`2.7×` less RAM** than SumatraPDF (`79.7 MB` vs `216.3 MB` Working Set) and **`2.8×` less RAM** than Adobe Acrobat DC (`224.7 MB`).
+- **`2.4×` faster launch** than Adobe Acrobat DC (`737 ms` vs `1,759 ms` warm median).
+
+---
+
 ## Roadmap & Known Limitations
 
 - **Fonts & Hinting:** Full `ToUnicode` → `shape_codepoints_ctl` glyph rendering for Indic/Arabic, full `glyf`/`fpgm`/`prep` TrueType bytecode extraction, Standard-14 AFM width tables, and CFF/Type 1 subroutines (`callsubr`/`callgsubr`).
@@ -155,3 +173,22 @@ The test suite covers stream filters, XRef repair, color spaces, standard encodi
 - **Performance & Security:** `display_list.blood` recording/replay wired into `PdfSession` for zero-reparse pan/zoom, removing `@derive(Copy)` from `GState`, and full AES-256 `/U`/`/O`/`/Perms` verification for PDF 1.7 V5/R5/R6.
 - **UX & Editing:** Clickable internal outline destinations, full interactive AcroForm rendering, annotation authoring, and merge/split built on `writer.blood`.
 - **Ecosystem:** Optional C ABI wrapper (`pageblood-c`) or `mutool draw`-compatible CLI for non-Blood apps.
+
+---
+
+## Contributing
+
+Contributions are welcome! To keep the library small, fast, and safe:
+
+1. **Pure Blood, zero FFI:** Keep core `pageblood` free of C/FFI bindings and external runtime dependencies. WebAssembly `@export` shims belong only in `web/`.
+2. **Verify before opening a PR:** Run `blood check` and `blood test`, and if your change touches parsing or rendering, avoid regressions on the PDF test corpora (`scripts/run_corpus.py`).
+3. **Include focused tests:** Add unit tests in `lib.blood` for bug fixes or new PDF features.
+4. **Keep commits focused:** One logical change per PR, and update `CHANGELOG.md` for user-visible changes.
+
+By submitting a pull request, you agree that your contribution will be licensed under the same [MIT License](LICENSE) that covers this project.
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE) — Copyright (c) 2026 SV-stark.
