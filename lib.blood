@@ -630,3 +630,51 @@ test "display list replay and cull" {
     assert drawn == 1
     assert pm.rgb[(10 * 50 + 10) * 3] == 0
 }
+
+test "even odd analytic aa donut hole" {
+    let pm = pixmap_white(40, 40)
+    let segs: Vec<Seg> = [
+        // Outer square (2..38, 2..38) CW
+        Seg { x0: 2.0, y0: 2.0, x1: 38.0, y1: 2.0 },
+        Seg { x0: 38.0, y0: 2.0, x1: 38.0, y1: 38.0 },
+        Seg { x0: 38.0, y0: 38.0, x1: 2.0, y1: 38.0 },
+        Seg { x0: 2.0, y0: 38.0, x1: 2.0, y1: 2.0 },
+        // Inner square (12..28, 12..28) same winding (must be hole under even-odd)
+        Seg { x0: 12.0, y0: 12.0, x1: 28.0, y1: 12.0 },
+        Seg { x0: 28.0, y0: 12.0, x1: 28.0, y1: 28.0 },
+        Seg { x0: 28.0, y0: 28.0, x1: 12.0, y1: 28.0 },
+        Seg { x0: 12.0, y0: 28.0, x1: 12.0, y1: 12.0 },
+    ]
+    let black = Color { r: 0.0, g: 0.0, b: 0.0 }
+    let clip = ClipRect { x0: 0.0, y0: 0.0, x1: 40.0, y1: 40.0 }
+    fill_segments_aa(mut pm, segs, black, 1.0, true, clip)
+    assert pm.rgb[(6 * 40 + 6) * 3] == 0     // ring is filled black
+    assert pm.rgb[(20 * 40 + 20) * 3] == 255 // center hole is white
+}
+
+test "incremental pdf writer roundtrip" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("E:\\PageBlood\\pageblood\\test_pdfjs.pdf")?
+        let doc = load_pdf(move raw)?
+        let w = writer_new(doc)
+        let new_num = w.orig_size
+        writer_put_obj(mut w, new_num, 0, "<< /Type /Catalog /Note (updated) >>")
+        let updated = writer_finish(w, doc.bytes)
+        assert updated.len() > doc.bytes.len()
+        // Updated PDF must still end with %%EOF and parse cleanly
+        let doc2 = load_pdf(move updated)?
+        assert get_page_refs(doc2)?.len() == 1
+    }
+}
+
+test "gouraud triangle shading" {
+    let pm = pixmap_white(32, 32)
+    let red = Color { r: 1.0, g: 0.0, b: 0.0 }
+    let green = Color { r: 0.0, g: 1.0, b: 0.0 }
+    let blue = Color { r: 0.0, g: 0.0, b: 1.0 }
+    let clip = ClipRect { x0: 0.0, y0: 0.0, x1: 32.0, y1: 32.0 }
+    fill_gouraud_triangle(mut pm, 2.0, 2.0, red, 30.0, 2.0, green, 16.0, 30.0, blue, 1.0, clip)
+    // Center of triangle should be tinted (not pure white 255,255,255)
+    let mid = (12 * 32 + 16) * 3
+    assert pm.rgb[mid] < 200 || pm.rgb[mid + 1] < 200 || pm.rgb[mid + 2] < 200
+}

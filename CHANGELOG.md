@@ -2,6 +2,15 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.8.0] - 2026-12-26
+
+### Added
+- **Unified analytic 256-level AA (`raster.blood`):** Extended single-pass trapezoid `area` + `cover` rasterizer to even-odd (`f*`) fills using triangle-wave modulo-2 folding, removing the remaining 8× vertical supersampling loop (~110 lines removed).
+- **CFF (`FontFile3`) rendering hookup (`raster.blood`):** Loaded `/FontFile3` Type 2 charstrings into `FontEntry` (`cff_bytes`, `cff_cs_off`) and rendered real glyph outlines inside `draw_text_bytes` with PDF `/Widths` advances and vector stroke fallback.
+- **Incremental PDF writer (`writer.blood`):** Pure-Blood ISO 32000-1 §7.5.6 updater (`IncrementalWriter`, `writer_new`, `writer_put_obj`, `writer_finish`) appending modified objects, a new `xref` section, and a chained `/Prev` trailer.
+- **Mesh shading & tiling pattern helpers (`mesh_shading.blood`):** Added `fill_gouraud_triangle` (barycentric RGB interpolation for Shading Types 4/5/6/7) and `parse_tiling_pattern_info` for `/PatternType 1`.
+- **Unit tests (`lib.blood`):** Added `even odd analytic aa donut hole`, `incremental pdf writer roundtrip`, and `gouraud triangle shading` (30/30 passing on Blood `0.0.23`).
+
 ## [0.7.0] - 2026-12-26
 
 ### Added

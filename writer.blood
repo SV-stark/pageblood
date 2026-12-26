@@ -1,0 +1,105 @@
+namespace pageblood
+
+// Pure-Blood ISO 32000-1 §7.5.6 incremental PDF update writer.
+// Appends modified indirect objects, a new xref section, and a chained trailer
+// (/Prev pointing to the previous startxref) without mutating the original bytes.
+
+pub struct UpdatedObj {
+    pub num: u64,
+    pub gen: u64,
+    pub body: Vec<u8>,
+}
+
+pub struct IncrementalWriter {
+    pub orig_len: u64,
+    pub prev_startxref: u64,
+    pub orig_size: u64,
+    pub root_ref: Option<ObjRef>,
+    pub updates: Vec<UpdatedObj>,
+}
+
+pub fn writer_new(doc: PdfDoc) -> IncrementalWriter {
+    let prev = try { find_startxref(doc.bytes)? } catch { PdfError { .. } => 0 }
+    let orig_size = match dict_get_int(doc.trailer, "Size") {
+        Option.Some(s) => s.to_u64(),
+        Option.None => doc.xref.len(),
+    }
+    let root_ref = dict_get_ref(doc.trailer, "Root")
+    IncrementalWriter {
+        orig_len: doc.bytes.len(),
+        prev_startxref: prev,
+        orig_size: orig_size,
+        root_ref: root_ref,
+        updates: [],
+    }
+}
+
+pub fn writer_put_obj(mut w: IncrementalWriter, num: u64, gen: u64, body_str: str) {
+    w.updates.push(UpdatedObj {
+        num: num,
+        gen: gen,
+        body: std.bytes.of_str(body_str),
+    })
+}
+
+fn pad10_u64(v: u64) -> str {
+    let s = "$v"
+    let out = ""
+    let i: u64 = 0
+    while i + s.len() < 10 {
+        out.push("0")
+        i = i + 1
+    }
+    out.push(s)
+    out
+}
+
+fn pad5_u64(v: u64) -> str {
+    let s = "$v"
+    let out = ""
+    let i: u64 = 0
+    while i + s.len() < 5 {
+        out.push("0")
+        i = i + 1
+    }
+    out.push(s)
+    out
+}
+
+pub fn writer_finish(w: IncrementalWriter, orig_bytes: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(orig_bytes)
+    if orig_bytes.len() > 0 && orig_bytes[orig_bytes.len() - 1] != 10 {
+        out.push_byte(10)
+    }
+    let offsets: Vec<u64> = []
+    let max_num = w.orig_size
+    let i: u64 = 0
+    while i < w.updates.len() {
+        let u = w.updates[i]
+        offsets.push(out.len())
+        let hdr = "${u.num} ${u.gen} obj\n"
+        out.push_bytes(std.bytes.of_str(hdr))
+        out.push_bytes(u.body)
+        out.push_bytes(std.bytes.of_str("\nendobj\n"))
+        if u.num + 1 > max_num { max_num = u.num + 1 }
+        i = i + 1
+    }
+    let xref_pos = out.len()
+    out.push_bytes(std.bytes.of_str("xref\n"))
+    i = 0
+    while i < w.updates.len() {
+        let u = w.updates[i]
+        let off = offsets[i]
+        out.push_bytes(std.bytes.of_str("${u.num} 1\n"))
+        out.push_bytes(std.bytes.of_str("${pad10_u64(off)} ${pad5_u64(u.gen)} n \n"))
+        i = i + 1
+    }
+    out.push_bytes(std.bytes.of_str("trailer\n<< /Size $max_num /Prev ${w.prev_startxref}"))
+    match w.root_ref {
+        Option.Some(rr) => out.push_bytes(std.bytes.of_str(" /Root ${rr.num} ${rr.gen} R")),
+        Option.None => (),
+    }
+    out.push_bytes(std.bytes.of_str(" >>\nstartxref\n$xref_pos\n%%EOF\n"))
+    std.bytes.Bytes.into_vec(move out)
+}

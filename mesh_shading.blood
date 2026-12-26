@@ -1,0 +1,112 @@
+namespace pageblood
+
+// Gouraud-shaded triangle rasterizer (PDF Shading Types 4/5/6/7 foundation)
+// and Tiling Pattern (/PatternType 1) metadata parser.
+
+pub fn fill_gouraud_triangle(
+    mut pm: Pixmap,
+    x0: f64, y0: f64, c0: Color,
+    x1: f64, y1: f64, c1: Color,
+    x2: f64, y2: f64, c2: Color,
+    alpha: f64,
+    clip: ClipRect,
+) {
+    let min_x = x0
+    let max_x = x0
+    let min_y = y0
+    let max_y = y0
+    if x1 < min_x { min_x = x1 }
+    if x2 < min_x { min_x = x2 }
+    if x1 > max_x { max_x = x1 }
+    if x2 > max_x { max_x = x2 }
+    if y1 < min_y { min_y = y1 }
+    if y2 < min_y { min_y = y2 }
+    if y1 > max_y { max_y = y1 }
+    if y2 > max_y { max_y = y2 }
+    if min_x < clip.x0 { min_x = clip.x0 }
+    if max_x > clip.x1 { max_x = clip.x1 }
+    if min_y < clip.y0 { min_y = clip.y0 }
+    if max_y > clip.y1 { max_y = clip.y1 }
+    if min_x < 0.0 { min_x = 0.0 }
+    if min_y < 0.0 { min_y = 0.0 }
+    if max_x >= pm.width.to_f64() { max_x = (pm.width - 1).to_f64() }
+    if max_y >= pm.height.to_f64() { max_y = (pm.height - 1).to_f64() }
+    if max_x < min_x || max_y < min_y { return () }
+
+    let denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    if denom > -0.00001 && denom < 0.00001 { return () }
+    let inv_d = 1.0 / denom
+
+    let y = min_y.to_i64()
+    let y_end = max_y.to_i64()
+    let x_start = min_x.to_i64()
+    let x_end = max_x.to_i64()
+    while y <= y_end {
+        let py = y.to_f64() + 0.5
+        let x = x_start
+        while x <= x_end {
+            let px = x.to_f64() + 0.5
+            let w0 = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) * inv_d
+            let w1 = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) * inv_d
+            let w2 = 1.0 - w0 - w1
+            if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                let col = Color {
+                    r: clamp01(c0.r * w0 + c1.r * w1 + c2.r * w2),
+                    g: clamp01(c0.g * w0 + c1.g * w1 + c2.g * w2),
+                    b: clamp01(c0.b * w0 + c1.b * w1 + c2.b * w2),
+                }
+                blend_pixel_clipped(mut pm, x.to_u64(), y.to_u64(), col, alpha, clip)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+pub struct TilingPatternInfo {
+    pub paint_type: i64,
+    pub tiling_type: i64,
+    pub x_step: f64,
+    pub y_step: f64,
+    pub bbox_x0: f64,
+    pub bbox_y0: f64,
+    pub bbox_x1: f64,
+    pub bbox_y1: f64,
+}
+
+pub fn parse_tiling_pattern_info(dict: [DictEntry]) -> Option<TilingPatternInfo> {
+    let ptype = match dict_get_int(dict, "PatternType") {
+        Option.Some(p) => p,
+        Option.None => return Option.None,
+    }
+    if ptype != 1 { return Option.None }
+    let paint_type = match dict_get_int(dict, "PaintType") { Option.Some(p) => p, Option.None => 1 }
+    let tiling_type = match dict_get_int(dict, "TilingType") { Option.Some(t) => t, Option.None => 1 }
+    let x_step = match dict_get_real(dict, "XStep") { Option.Some(x) => x, Option.None => 10.0 }
+    let y_step = match dict_get_real(dict, "YStep") { Option.Some(y) => y, Option.None => 10.0 }
+    let bx0: f64 = 0.0
+    let by0: f64 = 0.0
+    let bx1: f64 = x_step
+    let by1: f64 = y_step
+    match dict_get(dict, "BBox") {
+        Option.Some(PdfObj.Array(bb)) => {
+            if bb.len() >= 4 {
+                bx0 = obj_as_f64(bb[0])
+                by0 = obj_as_f64(bb[1])
+                bx1 = obj_as_f64(bb[2])
+                by1 = obj_as_f64(bb[3])
+            }
+        },
+        _ => (),
+    }
+    Option.Some(TilingPatternInfo {
+        paint_type: paint_type,
+        tiling_type: tiling_type,
+        x_step: x_step,
+        y_step: y_step,
+        bbox_x0: bx0,
+        bbox_y0: by0,
+        bbox_x1: bx1,
+        bbox_y1: by1,
+    })
+}

@@ -458,235 +458,124 @@ fn fill_segments_aa(mut pm: Pixmap, segs: [Seg], col: Color, alpha: f64, even_od
     if x_end < x_start || y_end < y_start { return () }
     let span_w = (x_end - x_start + 1).to_u64()
     let span_h = (y_end - y_start + 1).to_u64()
-    let x_start_f = x_start.to_f64()
 
-    // Fast exact 256-level analytic signed-area coverage for non-zero winding (ftgrays / tiny-skia algorithm).
-    // Replaces 8x vertical supersampling with 1 pass over segments and continuous geometric pixel coverage.
-    if !even_odd {
-        let cell_n = span_w * span_h
-        let covers: Vec<f64> = Vec.with_capacity<f64>(cell_n)
-        let areas: Vec<f64> = Vec.with_capacity<f64>(cell_n)
-        let ci: u64 = 0
-        while ci < cell_n {
-            covers.push(0.0)
-            areas.push(0.0)
-            ci = ci + 1
-        }
-        let ei: u64 = 0
-        while ei < segs.len() {
-            let s = segs[ei]
-            let y0 = s.y0
-            let y1 = s.y1
-            let x0 = s.x0
-            let x1 = s.x1
-            let dy_tot = y1 - y0
-            if dy_tot != 0.0 {
-                let sign: f64 = if dy_tot > 0.0 { 1.0 } else { -1.0 }
-                // Ensure downward traversal (sy0 < sy1) for clean row stepping
-                let sx0 = if dy_tot > 0.0 { x0 } else { x1 }
-                let sy0 = if dy_tot > 0.0 { y0 } else { y1 }
-                let sx1 = if dy_tot > 0.0 { x1 } else { x0 }
-                let sy1 = if dy_tot > 0.0 { y1 } else { y0 }
-                let inv_dy = (sx1 - sx0) / (sy1 - sy0)
-                let ry0 = sy0.to_i64()
-                let ry1 = sy1.to_i64()
-                if ry0 < y_start { ry0 = y_start }
-                if ry1 > y_end { ry1 = y_end }
-                let ry = ry0
-                while ry <= ry1 {
-                    let top = ry.to_f64()
-                    let bot = top + 1.0
-                    let cy0 = if sy0 > top { sy0 } else { top }
-                    let cy1 = if sy1 < bot { sy1 } else { bot }
-                    let h_sub = cy1 - cy0
-                    if h_sub > 0.0 {
-                        let cx0 = sx0 + (cy0 - sy0) * inv_dy
-                        let cx1 = sx0 + (cy1 - sy0) * inv_dy
-                        let row_off = (ry - y_start).to_u64() * span_w
-                        let h_signed = h_sub * sign
-                        let cmin = if cx0 < cx1 { cx0 } else { cx1 }
-                        let cmax = if cx0 < cx1 { cx1 } else { cx0 }
-                        let ix0 = cmin.to_i64()
-                        let ix1 = cmax.to_i64()
-                        if ix0 == ix1 {
-                            let col_i = ix0 - x_start
-                            if col_i >= 0 && col_i.to_u64() < span_w {
-                                let cell = row_off + col_i.to_u64()
-                                let x_mid = (cx0 + cx1) * 0.5 - ix0.to_f64()
-                                covers[cell] = covers[cell] + h_signed
-                                areas[cell] = areas[cell] + h_signed * (1.0 - x_mid)
-                            } else if col_i < 0 {
-                                covers[row_off] = covers[row_off] + h_signed
-                                areas[row_off] = areas[row_off] + h_signed
-                            }
-                        } else {
-                            // Split trapezoid across each integer column crossed in this row
-                            let dx_seg = cx1 - cx0
-                            let left_x = if dx_seg > 0.0 { cx0 } else { cx1 }
-                            let right_x = if dx_seg > 0.0 { cx1 } else { cx0 }
-                            let inv_dx = h_signed / (right_x - left_x)
-                            let ix = left_x.to_i64()
-                            let ix_last = right_x.to_i64()
-                            if ix_last > x_end { ix_last = x_end }
-                            while ix <= ix_last {
-                                let px_l = ix.to_f64()
-                                let px_r = px_l + 1.0
-                                let ol = if left_x > px_l { left_x } else { px_l }
-                                let or = if right_x < px_r { right_x } else { px_r }
-                                if or > ol {
-                                    let dh = (or - ol) * inv_dx
-                                    let col_i = ix - x_start
-                                    if col_i >= 0 && col_i.to_u64() < span_w {
-                                        let cell = row_off + col_i.to_u64()
-                                        let x_mid = (ol + or) * 0.5 - px_l
-                                        covers[cell] = covers[cell] + dh
-                                        areas[cell] = areas[cell] + dh * (1.0 - x_mid)
-                                    } else if col_i < 0 {
-                                        covers[row_off] = covers[row_off] + dh
-                                        areas[row_off] = areas[row_off] + dh
-                                    }
-                                }
-                                ix = ix + 1
-                            }
-                        }
-                    }
-                    ry = ry + 1
-                }
-            }
-            ei = ei + 1
-        }
-        let r_i: u64 = 0
-        while r_i < span_h {
-            let yu = (y_start + r_i.to_i64()).to_u64()
-            let row_off = r_i * span_w
-            let acc: f64 = 0.0
-            let cx: u64 = 0
-            while cx < span_w {
-                let cell = row_off + cx
-                let cov_val = acc + areas[cell]
-                acc = acc + covers[cell]
-                let c_abs = if cov_val < 0.0 { -cov_val } else { cov_val }
-                if c_abs > 0.002 {
-                    let c_clamped = if c_abs > 1.0 { 1.0 } else { c_abs }
-                    blend_pixel_clipped(mut pm, (x_start + cx.to_i64()).to_u64(), yu, col, alpha * c_clamped, clip)
-                }
-                cx = cx + 1
-            }
-            r_i = r_i + 1
-        }
-        return ()
+    // Unified exact 256-level analytic signed-area coverage for BOTH non-zero and even-odd fills.
+    // Replaces 8x vertical supersampling completely with a single pass over segments.
+    let cell_n = span_w * span_h
+    let covers: Vec<f64> = Vec.with_capacity<f64>(cell_n)
+    let areas: Vec<f64> = Vec.with_capacity<f64>(cell_n)
+    let ci: u64 = 0
+    while ci < cell_n {
+        covers.push(0.0)
+        areas.push(0.0)
+        ci = ci + 1
     }
-
-    let cov: Vec<f64> = Vec.with_capacity<f64>(span_w)
-    let k: u64 = 0
-    while k < span_w { cov.push(0.0); k = k + 1 }
-
-    let samples: u64 = 8
-    let sample_w = 1.0 / samples.to_f64()
-    let y = y_start
-    while y <= y_end {
-        let ci: u64 = 0
-        while ci < span_w { cov[ci] = 0.0; ci = ci + 1 }
-        let sy: u64 = 0
-        while sy < samples {
-            let scan_y = y.to_f64() + (sy.to_f64() + 0.5) * sample_w
-            let xs: Vec<f64> = []
-            let dirs: Vec<i64> = []
-            let ei: u64 = 0
-            while ei < segs.len() {
-                let s = segs[ei]
-                let dy = s.y1 - s.y0
-                if dy != 0.0 {
-                    let lo = if s.y0 < s.y1 { s.y0 } else { s.y1 }
-                    let hi = if s.y0 < s.y1 { s.y1 } else { s.y0 }
-                    if scan_y >= lo && scan_y < hi {
-                        let t = (scan_y - s.y0) / dy
-                        let ix = s.x0 + t * (s.x1 - s.x0)
-                        xs.push(ix)
-                        dirs.push(if dy > 0.0 { 1 } else { -1 })
-                    }
-                }
-                ei = ei + 1
-            }
-            if even_odd {
-                sort_f64(mut xs)
-                let xi: u64 = 0
-                while xi + 1 < xs.len() {
-                    let lx = xs[xi]
-                    let rx = xs[xi + 1]
-                    if rx > lx {
-                        let px0 = if lx < x_start_f { x_start } else { lx.to_i64() }
-                        let px1 = if rx > x_end.to_f64() + 1.0 { x_end } else { rx.to_i64() }
-                        let px = px0
-                        while px <= px1 && px <= x_end {
-                            let pl = px.to_f64()
-                            let pr = pl + 1.0
-                            let ol = if lx > pl { lx } else { pl }
-                            let or = if rx < pr { rx } else { pr }
+    let ei: u64 = 0
+    while ei < segs.len() {
+        let s = segs[ei]
+        let y0 = s.y0
+        let y1 = s.y1
+        let x0 = s.x0
+        let x1 = s.x1
+        let dy_tot = y1 - y0
+        if dy_tot != 0.0 {
+            let sign: f64 = if dy_tot > 0.0 { 1.0 } else { -1.0 }
+            let sx0 = if dy_tot > 0.0 { x0 } else { x1 }
+            let sy0 = if dy_tot > 0.0 { y0 } else { y1 }
+            let sx1 = if dy_tot > 0.0 { x1 } else { x0 }
+            let sy1 = if dy_tot > 0.0 { y1 } else { y0 }
+            let inv_dy = (sx1 - sx0) / (sy1 - sy0)
+            let ry0 = sy0.to_i64()
+            let ry1 = sy1.to_i64()
+            if ry0 < y_start { ry0 = y_start }
+            if ry1 > y_end { ry1 = y_end }
+            let ry = ry0
+            while ry <= ry1 {
+                let top = ry.to_f64()
+                let bot = top + 1.0
+                let cy0 = if sy0 > top { sy0 } else { top }
+                let cy1 = if sy1 < bot { sy1 } else { bot }
+                let h_sub = cy1 - cy0
+                if h_sub > 0.0 {
+                    let cx0 = sx0 + (cy0 - sy0) * inv_dy
+                    let cx1 = sx0 + (cy1 - sy0) * inv_dy
+                    let row_off = (ry - y_start).to_u64() * span_w
+                    let h_signed = h_sub * sign
+                    let cmin = if cx0 < cx1 { cx0 } else { cx1 }
+                    let cmax = if cx0 < cx1 { cx1 } else { cx0 }
+                    let ix0 = cmin.to_i64()
+                    let ix1 = cmax.to_i64()
+                    if ix0 == ix1 {
+                        let col_i = ix0 - x_start
+                        if col_i >= 0 && col_i.to_u64() < span_w {
+                            let cell = row_off + col_i.to_u64()
+                            let x_mid = (cx0 + cx1) * 0.5 - ix0.to_f64()
+                            covers[cell] = covers[cell] + h_signed
+                            areas[cell] = areas[cell] + h_signed * (1.0 - x_mid)
+                        } else if col_i < 0 {
+                            covers[row_off] = covers[row_off] + h_signed
+                            areas[row_off] = areas[row_off] + h_signed
+                        }
+                    } else {
+                        let dx_seg = cx1 - cx0
+                        let left_x = if dx_seg > 0.0 { cx0 } else { cx1 }
+                        let right_x = if dx_seg > 0.0 { cx1 } else { cx0 }
+                        let inv_dx = h_signed / (right_x - left_x)
+                        let ix = left_x.to_i64()
+                        let ix_last = right_x.to_i64()
+                        if ix_last > x_end { ix_last = x_end }
+                        while ix <= ix_last {
+                            let px_l = ix.to_f64()
+                            let px_r = px_l + 1.0
+                            let ol = if left_x > px_l { left_x } else { px_l }
+                            let or = if right_x < px_r { right_x } else { px_r }
                             if or > ol {
-                                let idx = (px - x_start).to_u64()
-                                cov[idx] = cov[idx] + (or - ol) * sample_w
-                            }
-                            px = px + 1
-                        }
-                    }
-                    xi = xi + 2
-                }
-            } else {
-                let xn = xs.len()
-                let i: u64 = 1
-                while i < xn {
-                    let kx = xs[i]
-                    let kd = dirs[i]
-                    let j = i
-                    while j > 0 && xs[j - 1] > kx {
-                        xs[j] = xs[j - 1]
-                        dirs[j] = dirs[j - 1]
-                        j = j - 1
-                    }
-                    xs[j] = kx
-                    dirs[j] = kd
-                    i = i + 1
-                }
-                let winding: i64 = 0
-                let xi: u64 = 0
-                while xi + 1 < xn {
-                    winding = winding + dirs[xi]
-                    if winding != 0 {
-                        let lx = xs[xi]
-                        let rx = xs[xi + 1]
-                        if rx > lx {
-                            let px0 = if lx < x_start_f { x_start } else { lx.to_i64() }
-                            let px1 = if rx > x_end.to_f64() + 1.0 { x_end } else { rx.to_i64() }
-                            let px = px0
-                            while px <= px1 && px <= x_end {
-                                let pl = px.to_f64()
-                                let pr = pl + 1.0
-                                let ol = if lx > pl { lx } else { pl }
-                                let or = if rx < pr { rx } else { pr }
-                                if or > ol {
-                                    let idx = (px - x_start).to_u64()
-                                    cov[idx] = cov[idx] + (or - ol) * sample_w
+                                let dh = (or - ol) * inv_dx
+                                let col_i = ix - x_start
+                                if col_i >= 0 && col_i.to_u64() < span_w {
+                                    let cell = row_off + col_i.to_u64()
+                                    let x_mid = (ol + or) * 0.5 - px_l
+                                    covers[cell] = covers[cell] + dh
+                                    areas[cell] = areas[cell] + dh * (1.0 - x_mid)
+                                } else if col_i < 0 {
+                                    covers[row_off] = covers[row_off] + dh
+                                    areas[row_off] = areas[row_off] + dh
                                 }
-                                px = px + 1
                             }
+                            ix = ix + 1
                         }
                     }
-                    xi = xi + 1
                 }
+                ry = ry + 1
             }
-            sy = sy + 1
         }
-        let yu = y.to_u64()
+        ei = ei + 1
+    }
+    let r_i: u64 = 0
+    while r_i < span_h {
+        let yu = (y_start + r_i.to_i64()).to_u64()
+        let row_off = r_i * span_w
+        let acc: f64 = 0.0
         let cx: u64 = 0
         while cx < span_w {
-            let c = cov[cx]
-            if c > 0.001 {
-                blend_pixel_clipped(mut pm, (x_start + cx.to_i64()).to_u64(), yu, col, c * alpha, clip)
+            let cell = row_off + cx
+            let cov_val = acc + areas[cell]
+            acc = acc + covers[cell]
+            let c_abs = if cov_val < 0.0 { -cov_val } else { cov_val }
+            let c_final: f64 = if even_odd {
+                // Even-odd triangle wave fold mod 2: 0->0, 1->1, 2->0, 3->1
+                let q = (c_abs * 0.5).to_i64().to_f64()
+                let m = c_abs - 2.0 * q
+                if m > 1.0 { 2.0 - m } else { m }
+            } else {
+                if c_abs > 1.0 { 1.0 } else { c_abs }
+            }
+            if c_final > 0.002 {
+                blend_pixel_clipped(mut pm, (x_start + cx.to_i64()).to_u64(), yu, col, alpha * c_final, clip)
             }
             cx = cx + 1
         }
-        y = y + 1
+        r_i = r_i + 1
     }
 }
 
@@ -853,6 +742,8 @@ fn stroke_segments_aa(mut pm: Pixmap, segs: [Seg], width_px: f64, col: Color, al
 pub struct FontEntry {
     pub name: str,
     pub ttf: Option<TtfFont>,
+    pub cff_bytes: Vec<u8>,
+    pub cff_cs_off: u64,
     pub is_cid: bool,
     pub cid_to_gid: Vec<u8>,
     pub tounicode: Option<ToUnicodeMap>,
@@ -1115,9 +1006,43 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                             },
                                             _ => (),
                                         }
+                                        let cff_b: Vec<u8> = []
+                                        let cff_off: u64 = 0
+                                        if loaded_ttf.is_none() {
+                                            match resolve(doc, fd[fi].val.clone())? {
+                                                PdfObj.Dict(fdef_c) => {
+                                                    match dict_get(fdef_c, "FontDescriptor") {
+                                                        Option.Some(fdo) => {
+                                                            match resolve(doc, fdo.clone())? {
+                                                                PdfObj.Dict(fdd) => {
+                                                                    match dict_get(fdd, "FontFile3") {
+                                                                        Option.Some(ff3) => {
+                                                                            let fb3 = get_stream_bytes(doc, ff3.clone())?
+                                                                            match cff_find_charstrings_offset(fb3) {
+                                                                                Option.Some(off) => {
+                                                                                    cff_off = off
+                                                                                    cff_b = fb3
+                                                                                },
+                                                                                Option.None => (),
+                                                                            }
+                                                                        },
+                                                                        Option.None => (),
+                                                                    }
+                                                                },
+                                                                _ => (),
+                                                            }
+                                                        },
+                                                        Option.None => (),
+                                                    }
+                                                },
+                                                _ => (),
+                                            }
+                                        }
                                         fonts.push(FontEntry {
                                             name: fname,
                                             ttf: loaded_ttf,
+                                            cff_bytes: cff_b,
+                                            cff_cs_off: cff_off,
                                             is_cid: is_cid,
                                             cid_to_gid: cid_map,
                                             tounicode: tounicode_opt,
@@ -1341,7 +1266,8 @@ fn draw_text_bytes(
     let fentry = fonts[fidx]
     match fentry.ttf {
         Option.None => {
-            // Render Standard-14, Type 1, and CFF (FontFile3) fonts via pure-Blood vector stroke glyphs.
+            // Try embedded CFF (FontFile3) Type 2 charstrings first; fall back to vector stroke font.
+            let use_cff = fentry.cff_bytes.len() > 0 && fentry.cff_cs_off > 0
             let fsize = gs.font_size
             let hscale = gs.horiz_scale / 100.0
             let sw = fsize * 0.09
@@ -1349,8 +1275,46 @@ fn draw_text_bytes(
             let i: u64 = 0
             while i < raw.len() {
                 let code = raw[i].to_u64()
+                let drawn_cff = false
+                if use_cff && gs.render_mode != 3 {
+                    match parse_cff_index(fentry.cff_bytes, fentry.cff_cs_off) {
+                        Option.Some(cs_idx) => {
+                            let gid = if code >= 32 { code - 31 } else { 0 }
+                            match cff_index_item(cs_idx, gid) {
+                                Option.Some((cs_s, cs_e)) => {
+                                    if cs_e <= fentry.cff_bytes.len() {
+                                        let raw_segs = decode_type2_charstring(fentry.cff_bytes[cs_s..cs_e])
+                                        if raw_segs.len() > 0 {
+                                            let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
+                                            let m = mat_mul(mat_mul(mat_mul(trm, tm), gs.ctm), viewport)
+                                            let p_segs: Vec<Seg> = Vec.with_capacity<Seg>(raw_segs.len())
+                                            let si: u64 = 0
+                                            while si < raw_segs.len() {
+                                                let (sx0, sy0, sx1, sy1) = raw_segs[si]
+                                                let (x0, y0) = mat_apply(m, sx0, sy0)
+                                                let (x1, y1) = mat_apply(m, sx1, sy1)
+                                                p_segs.push(Seg { x0: x0, y0: y0, x1: x1, y1: y1 })
+                                                si = si + 1
+                                            }
+                                            fill_segments_aa(mut pm, p_segs, gs.fill, gs.fill_alpha, false, gs.clip)
+                                            drawn_cff = true
+                                        }
+                                    }
+                                },
+                                Option.None => (),
+                            }
+                        },
+                        Option.None => (),
+                    }
+                }
                 let (raw_segs, adv) = stroke_font_glyph(code)
-                if gs.render_mode != 3 && raw_segs.len() > 0 {
+                if fentry.widths.len() > 0 && code >= fentry.first_char {
+                    let wi = code - fentry.first_char
+                    if wi < fentry.widths.len() && fentry.widths[wi] > 0.0 {
+                        adv = fentry.widths[wi] / 1000.0
+                    }
+                }
+                if !drawn_cff && gs.render_mode != 3 && raw_segs.len() > 0 {
                     let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
                     let m = mat_mul(mat_mul(mat_mul(trm, tm), gs.ctm), viewport)
                     let p_segs: Vec<Seg> = Vec.with_capacity<Seg>(raw_segs.len())
