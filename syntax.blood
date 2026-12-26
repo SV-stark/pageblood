@@ -466,7 +466,7 @@ pub fn parse_obj(data: [u8], pos: u64, depth: u64) -> (PdfObj, u64) fails { PdfE
 // Stream Filters (Flate, ASCIIHex, ASCII85, RunLength, LZW)
 // ============================================================
 
-pub fn decode_ascii_hex(input: [u8]) -> Vec<u8> fails { PdfError } {
+pub fn decode_ascii_hex(input: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     let hi: i64 = -1
     let i: u64 = 0
@@ -736,7 +736,11 @@ pub fn apply_png_predictor(raw: [u8], columns: u64, bpp: u64) -> Vec<u8> {
 }
 
 fn apply_single_filter(cur: [u8], f: str, dp_opt: Option<view PdfObj>, start: u64) -> Vec<u8> fails { PdfError } {
-    let max_out: u64 = 64_000_000
+    let limits = default_parse_limits()
+    let max_out: u64 = limits.max_stream_bytes
+    if !check_stream_limit(limits, cur.len()) {
+        fail PdfError { msg: "stream exceeds ParseLimits", at: start }
+    }
     if f == "FlateDecode" || f == "Fl" {
         let dec = decode_flate(cur, max_out)?
         match dp_opt {
@@ -755,7 +759,7 @@ fn apply_single_filter(cur: [u8], f: str, dp_opt: Option<view PdfObj>, start: u6
         }
     }
     if f == "ASCIIHexDecode" || f == "AHx" {
-        return decode_ascii_hex(cur)?
+        return decode_ascii_hex(cur)
     }
     if f == "ASCII85Decode" || f == "A85" {
         return decode_ascii85(cur)?
@@ -1037,15 +1041,23 @@ pub fn parse_indirect_obj_at(data: [u8], pos: u64) -> (u64, u64, PdfObj) fails {
 }
 
 pub fn decode_stream_raw(data: [u8], dict: [DictEntry], start: u64, len: u64) -> Vec<u8> fails { PdfError } {
-    if start + len > data.len() {
+    if start > data.len() || len > data.len() - start {
         fail PdfError { msg: "stream out of bounds", at: start }
+    }
+    let limits = default_parse_limits()
+    if !check_stream_limit(limits, len) {
+        fail PdfError { msg: "stream exceeds ParseLimits", at: start }
     }
     let cur = data[start..(start + len)].to_vec()
     match dict_get(dict, "Filter") {
         Option.None => return cur,
         Option.Some(PdfObj.Name(f)) => {
             let dp = dict_get(dict, "DecodeParms")
-            return apply_single_filter(cur, f, dp, start)?
+            let out = apply_single_filter(cur, f, dp, start)?
+            if !check_stream_limit(limits, out.len()) {
+                fail PdfError { msg: "decoded stream exceeds ParseLimits", at: start }
+            }
+            return out
         },
         Option.Some(PdfObj.Array(arr)) => {
             let dpa = dict_get(dict, "DecodeParms")
@@ -1060,6 +1072,9 @@ pub fn decode_stream_raw(data: [u8], dict: [DictEntry], start: u64, len: u64) ->
                             _ => dpa,
                         }
                         cur = apply_single_filter(cur, f, dp_item, start)?
+                        if !check_stream_limit(limits, cur.len()) {
+                            fail PdfError { msg: "decoded stream exceeds ParseLimits", at: start }
+                        }
                     },
                     _ => (),
                 }

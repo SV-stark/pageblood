@@ -140,6 +140,87 @@ pub fn parse_tiling_pattern_info(dict: [DictEntry]) -> Option<TilingPatternInfo>
 
 // Decode PDF Shading Type 4 (Free-Form Gouraud-Shaded Triangle Mesh) binary vertex stream.
 // Each vertex record: 1-byte flag, 16-bit (x, y) coords, and 3x8-bit RGB components.
+// Evaluate a PDF Shading Type 6 Coons patch at (u, v) in [0, 1] using 4 corner positions & colors.
+pub fn eval_coons_patch(
+    p00: (f64, f64), p10: (f64, f64), p01: (f64, f64), p11: (f64, f64),
+    c00: Color, c10: Color, c01: Color, c11: Color,
+    u: f64, v: f64,
+) -> (f64, f64, Color) {
+    let w00 = (1.0 - u) * (1.0 - v)
+    let w10 = u * (1.0 - v)
+    let w01 = (1.0 - u) * v
+    let w11 = u * v
+    let x = p00.0 * w00 + p10.0 * w10 + p01.0 * w01 + p11.0 * w11
+    let y = p00.1 * w00 + p10.1 * w10 + p01.1 * w01 + p11.1 * w11
+    let col = Color {
+        r: clamp01(c00.r * w00 + c10.r * w10 + c01.r * w01 + c11.r * w11),
+        g: clamp01(c00.g * w00 + c10.g * w10 + c01.g * w01 + c11.g * w11),
+        b: clamp01(c00.b * w00 + c10.b * w10 + c01.b * w01 + c11.b * w11),
+    }
+    (x, y, col)
+}
+
+// Rasterize a Type 6/7 patch tessellated into `steps x steps` Gouraud triangles.
+pub fn render_coons_patch(
+    mut pm: Pixmap,
+    p00: (f64, f64), p10: (f64, f64), p01: (f64, f64), p11: (f64, f64),
+    c00: Color, c10: Color, c01: Color, c11: Color,
+    steps: u64,
+    alpha: f64,
+    clip: ClipRect,
+) {
+    let n = if steps < 1 { 1 } else if steps > 32 { 32 } else { steps }
+    let verts: Vec<(f64, f64, Color)> = Vec.with_capacity<(f64, f64, Color)>((n + 1) * (n + 1))
+    let r: u64 = 0
+    while r <= n {
+        let v = r.to_f64() / n.to_f64()
+        let c: u64 = 0
+        while c <= n {
+            let u = c.to_f64() / n.to_f64()
+            verts.push(eval_coons_patch(p00, p10, p01, p11, c00, c10, c01, c11, u, v))
+            c = c + 1
+        }
+        r = r + 1
+    }
+    render_type5_lattice_mesh(mut pm, verts, n + 1, n + 1, alpha, clip)
+}
+
+// Blit a /PatternType 1 tiling cell pixmap repeatedly across a clipped rectangle.
+pub fn render_tiling_pattern_fill(
+    mut pm: Pixmap,
+    cell: Pixmap,
+    info: TilingPatternInfo,
+    clip: ClipRect,
+    alpha: f64,
+) {
+    if cell.width == 0 || cell.height == 0 || alpha <= 0.0 { return () }
+    let step_x = if info.x_step > 1.0 { info.x_step.to_u64() } else { cell.width }
+    let step_y = if info.y_step > 1.0 { info.y_step.to_u64() } else { cell.height }
+    let x0 = if clip.x0 > 0.0 { clip.x0.to_u64() } else { 0 }
+    let y0 = if clip.y0 > 0.0 { clip.y0.to_u64() } else { 0 }
+    let x1 = if clip.x1 < pm.width.to_f64() { clip.x1.to_u64() } else { pm.width }
+    let y1 = if clip.y1 < pm.height.to_f64() { clip.y1.to_u64() } else { pm.height }
+    let y = y0
+    while y < y1 {
+        let cy = (y % step_y) % cell.height
+        let x = x0
+        while x < x1 {
+            let cx = (x % step_x) % cell.width
+            let sidx = (cy * cell.width + cx) * cell.channels
+            if sidx + 2 < cell.rgb.len() {
+                let col = Color {
+                    r: cell.rgb[sidx].to_f64() / 255.0,
+                    g: cell.rgb[sidx + 1].to_f64() / 255.0,
+                    b: cell.rgb[sidx + 2].to_f64() / 255.0,
+                }
+                blend_pixel_clipped(mut pm, x, y, col, alpha, clip)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
 pub fn render_type4_mesh_bytes(
     mut pm: Pixmap,
     data: [u8],

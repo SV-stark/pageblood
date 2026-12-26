@@ -1,0 +1,8 @@
+Package {
+    name: "pageblood_c"
+    version: "0.13.3"
+    deps: [
+        Dep { name: "pageblood", source: .Path { path: ".." } }
+    ]
+    ffi: Ffi { symbols: ["pb_c_*"] }
+}

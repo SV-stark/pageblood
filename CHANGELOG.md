@@ -4,7 +4,22 @@ All notable changes to `pageblood` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Opt-in OS font substitution & bundled `Tinos` serif fallback (`syntax.blood`, `raster.blood`, `bench_cli.blood`, `assets/fonts/`):** Added pure-Blood, zero-FFI, WASM-safe `SysFont`, `PdfDoc.sys_fonts`, `doc_add_system_font`, and `match_system_font`; bundled a `15.6 KB` WinAnsi/Latin-1 subset of **Tinos-Regular** (Apache 2.0, metric-compatible with Times New Roman) with `TINOS_APACHE_2.0_LICENSE.txt`; wired optional Windows/Linux fallback font probing in `bench_cli.blood`.
+- **CLI drop-in parity (`bench_cli.blood`):** Added `info` (pages, encryption, page 1 size, `/Info` metadata), `text` (`-p page` / `-p 0` all pages via `extract_page_text_clean`), `outline` (indented bookmark tree via `get_outlines`), `extract` (per-page text/links summary + signatures + `StructTree`), and `clean` (incremental rewrite via `writer.blood`).
+- **Thin C ABI wrapper (`capi/`):** Added `capi/package.blood`, `capi/capi.blood`, and `capi/pageblood.h` (`pb_c_page_count`, `pb_c_is_encrypted`, `pb_c_page_size_pt`, `pb_c_render_page_rgba`, `pb_c_extract_text`, `pb_c_outlines_json`) keeping core `pageblood` 100% pure Blood and zero-FFI.
+- **Visual diff CI & fuzz smoke harness:** Added `.github/workflows/visual-diff.yml` (MuPDF MAE + fuzz smoke on push/PR) and `scripts/fuzz_smoke.py` (`100` mutated PDF cases, `0` crashes, `0` timeouts).
+- **Mesh/tiling & ICCBased evaluation (`mesh_shading.blood`, `colorspace.blood`):** Added `eval_coons_patch`, `render_coons_patch` (Type 6/7 tessellated Gouraud patches), `render_tiling_pattern_fill` (`/PatternType 1`), and wired `eval_icc_trc_gamma` + `eval_icc_matrix_rgb` into `ColorSpace.ICCBased`.
+- **Annotations, signatures, Tagged PDF & permissions (`writer.blood`, `toolkit.blood`):** Added `writer_add_text_note_annot`, `writer_add_highlight_annot`, `inspect_signatures` (PAdES/PKCS#7 `/ByteRange` + `/Contents`), `extract_structure_tree` (`/StructTreeRoot`), and `get_pdf_permissions` (`/Encrypt /P`).
+
+### Changed
+- **README redesign & benchmark docs (`README.md`, `assets/banner.png`):** Added custom crimson blood-dripping hero banner, feature cards, corpus results table, desktop GUI performance comparison table vs SumatraPDF and Adobe Acrobat DC, privacy section, collapsible 5-pillar roadmap, contributing guidelines, and Apache 2.0 attribution for the bundled `Tinos` subset.
+- **Zero lint advice (`raster.blood`, `syntax.blood`):** Removed `@derive(Copy)` from 264-byte `GState` (explicit `.clone()` at save/annot sites) and dropped `unused_fails` from `decode_ascii_hex`, bringing `blood lint` advice count to **`0`**.
+
 ### Fixed
+- **`CIDFontType0` (`FontFile3` / CFF) & 2-byte `Identity-H` rendering (`cff.blood`, `raster.blood`):** Refactored `cff_find_topdict_op`, added `cff_find_charset_offset` and `cff_lookup_gid_by_cid` (Formats 0, 1, 2), loaded `FontFile3` from `DescendantFonts[0] -> FontDescriptor`, and decoded 2-byte big-endian CIDs (`step = 2`) with `cid_widths` in the non-TTF path of `draw_text_bytes`.
+- **Standard-14 AFM widths & `/ToUnicode` CTL shaping (`raster.blood`):** Wired `std14_afm_width` fallback into `draw_text_bytes` and decoded text through `fentry.tounicode` (respecting `is_cid` 2-byte step) before calling `shape_codepoints_ctl`.
+- **Uniform `ParseLimits` enforcement (`syntax.blood`):** Enforced `default_parse_limits().max_stream_bytes` on raw input, single filters, and every step of chained `/Filter` arrays in `decode_stream_raw` / `apply_single_filter` with overflow-safe bounds checks.
 - **Zero-crash `Xero-Team/zpdf` adversarial corpus hardening (`496 / 496` malformed/adversarial PDFs, `0` crashes, `112 PASS`, `383 PDF_ERROR`, `1 TIMEOUT`):**
   - `parse_xref_stream_at` (`syntax.blood`): validated `/W` widths (`0..=8`), ignored negative `/Size` and `/Index` values, capped `start_num + count` at `500,000`, and bounds-checked `idx < xref.len()` (fixes negative-to-`u64` underflow trap in `GHOSTSCRIPT-695040-0.zip-97.pdf`).
   - `get_object_depth` / `get_object` (`syntax.blood`): detected self-referential `/ObjStm` entries (`objstm == num`), capped `/ObjStm` nesting depth at `16`, and bounds-checked `data_start`/`data_len`, `/First`, `/N`, and entry offsets (fixes shared stack overflow in `GHOSTSCRIPT-700434-0.pdf` and `PDFIUM-1233-0.pdf`).

@@ -281,7 +281,7 @@ pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {
         },
         ColorSpace.ICCBased { n_components } => {
             if n_components == 1 {
-                let g = if comps.len() >= 1 { clamp01(comps[0]) } else { 0.0 }
+                let g = if comps.len() >= 1 { eval_icc_trc_gamma(clamp01(comps[0]), 2.2) } else { 0.0 }
                 Color { r: g, g: g, b: g }
             } else if n_components == 4 {
                 let c = if comps.len() >= 1 { comps[0] } else { 0.0 }
@@ -290,10 +290,12 @@ pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {
                 let k = if comps.len() >= 4 { comps[3] } else { 0.0 }
                 cmyk_to_rgb(c, m, y, k)
             } else {
-                let r = if comps.len() >= 1 { clamp01(comps[0]) } else { 0.0 }
-                let g = if comps.len() >= 2 { clamp01(comps[1]) } else { r }
-                let b = if comps.len() >= 3 { clamp01(comps[2]) } else { r }
-                Color { r: r, g: g, b: b }
+                let r = if comps.len() >= 1 { eval_icc_trc_gamma(clamp01(comps[0]), 1.0) } else { 0.0 }
+                let g = if comps.len() >= 2 { eval_icc_trc_gamma(clamp01(comps[1]), 1.0) } else { r }
+                let b = if comps.len() >= 3 { eval_icc_trc_gamma(clamp01(comps[2]), 1.0) } else { r }
+                let ident: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+                let (mr, mg, mb) = eval_icc_matrix_rgb(r, g, b, ident)
+                Color { r: mr, g: mg, b: mb }
             }
         },
         ColorSpace.Indexed { base_name, hival, lookup } => {

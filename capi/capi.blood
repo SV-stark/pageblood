@@ -1,0 +1,101 @@
+namespace pageblood_c
+
+// Thin C ABI wrapper for embedding pageblood in C, Rust, Python, Go, C#, Swift, and native apps.
+// Keeps the core `pageblood` package 100% pure Blood and zero-FFI.
+
+@export("pb_c_page_count")
+pub fn pb_c_page_count(pdf_bytes: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    try {
+        let doc = pageblood.load_pdf(move raw)?
+        pageblood.get_page_refs(doc)?.len().to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+}
+
+@export("pb_c_is_encrypted")
+pub fn pb_c_is_encrypted(pdf_bytes: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    try {
+        let (_, sh_opt) = pageblood.load_pdf_with_password(move raw, "")?
+        match sh_opt {
+            Option.Some(_) => 1,
+            Option.None => 0,
+        }
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+}
+
+@export("pb_c_page_size_pt")
+pub fn pb_c_page_size_pt(pdf_bytes: [u8], page_index: u32, mut out_wh: [f64]) -> i32 {
+    if out_wh.len() < 2 { return -2 }
+    let raw = pdf_bytes.to_vec()
+    try {
+        let doc = pageblood.load_pdf(move raw)?
+        let (w, h) = pageblood.page_size_pt(doc, page_index.to_u64())?
+        out_wh[0] = w
+        out_wh[1] = h
+        0
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+}
+
+@export("pb_c_render_page_rgba")
+pub fn pb_c_render_page_rgba(pdf_bytes: [u8], page_index: u32, dpi: f64, mut out_rgba: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    try {
+        let doc = pageblood.load_pdf(move raw)?
+        let pm = pageblood.render_page_to_rgba(doc, page_index.to_u64(), dpi)?
+        let n = pm.rgb.len()
+        if out_rgba.len() < n { return -(n.to_i32()) }
+        let i: u64 = 0
+        while i < n {
+            out_rgba[i] = pm.rgb[i]
+            i = i + 1
+        }
+        n.to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+}
+
+@export("pb_c_extract_text")
+pub fn pb_c_extract_text(pdf_bytes: [u8], page_index: u32, mut out_utf8: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    try {
+        let doc = pageblood.load_pdf(move raw)?
+        let txt = pageblood.extract_page_text_clean(doc, page_index.to_u64())?
+        let n = txt.len()
+        if out_utf8.len() < n { return -(n.to_i32()) }
+        let i: u64 = 0
+        while i < n {
+            out_utf8[i] = txt.byte(i)
+            i = i + 1
+        }
+        n.to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+}
+
+@export("pb_c_outlines_json")
+pub fn pb_c_outlines_json(pdf_bytes: [u8], mut out_utf8: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    try {
+        let doc = pageblood.load_pdf(move raw)?
+        let json = pageblood.get_outlines_json(doc)?
+        let n = json.len()
+        if out_utf8.len() < n { return -(n.to_i32()) }
+        let i: u64 = 0
+        while i < n {
+            out_utf8[i] = json.byte(i)
+            i = i + 1
+        }
+        n.to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+}

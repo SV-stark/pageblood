@@ -60,7 +60,6 @@ pub struct Color {
     pub b: f64,
 }
 
-@derive(Copy)
 pub struct GState {
     pub ctm: Mat,
     pub fill: Color,
@@ -1691,12 +1690,33 @@ fn draw_text_bytes(
     let fidx = gs.font_idx.to_u64()
     let fentry = fonts[fidx]
     // Auto-dispatch complex text layout (Indic pre-base matras, Arabic forms, RTL bidi)
+    // Decode through /ToUnicode CMap first when present (respecting 2-byte CID streams).
+    let ctl_step: u64 = if fentry.is_cid { 2 } else { 1 }
     let shaped_cps: Vec<u32> = Vec.with_capacity<u32>(raw.len())
     let si_raw: u64 = 0
-    while si_raw < raw.len() {
-        let b = raw[si_raw].to_u32()
-        shaped_cps.push(b)
-        si_raw = si_raw + 1
+    while si_raw + ctl_step <= raw.len() {
+        let code_u64: u64 = if fentry.is_cid {
+            (raw[si_raw].to_u64() << 8) | raw[si_raw + 1].to_u64()
+        } else {
+            raw[si_raw].to_u64()
+        }
+        let cp: u32 = code_u64.to_u32()
+        match fentry.tounicode {
+            Option.Some(cm) => {
+                match cm.map.lookup(code_u64) {
+                    Option.Some(s) => {
+                        if s.len() > 0 {
+                            let dec = std.text.decode_char(s, 0)
+                            cp = dec.c.to_u64().to_u32()
+                        }
+                    },
+                    Option.None => (),
+                }
+            },
+            Option.None => (),
+        }
+        shaped_cps.push(cp)
+        si_raw = si_raw + ctl_step
     }
     let _ctl_cps = shape_codepoints_ctl(shaped_cps)
     match fentry.ttf {
@@ -1782,16 +1802,21 @@ fn draw_text_bytes(
                     }
                 }
                 let (raw_segs, adv) = stroke_font_glyph(code)
+                let have_width = false
                 if fentry.is_cid {
                     match fentry.cid_widths.lookup(code) {
-                        Option.Some(cw) => { if cw > 0.0 { adv = cw / 1000.0 } },
+                        Option.Some(cw) => { if cw > 0.0 { adv = cw / 1000.0; have_width = true } },
                         Option.None => (),
                     }
                 } else if fentry.widths.len() > 0 && code >= fentry.first_char {
                     let wi = code - fentry.first_char
                     if wi < fentry.widths.len() && fentry.widths[wi] > 0.0 {
                         adv = fentry.widths[wi] / 1000.0
+                        have_width = true
                     }
+                }
+                if !have_width && code >= 32 && code <= 126 {
+                    adv = std14_afm_width(fentry.name, code)
                 }
                 if !drawn_cff && gs.render_mode != 3 && raw_segs.len() > 0 {
                     let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
@@ -2237,7 +2262,7 @@ fn execute_content_stream(
         let nm = op.name
         let args = op.args
         if nm == "q" {
-            stack.push(gs)
+            stack.push(gs.clone())
         } else if nm == "Q" {
             if stack.len() > 0 {
                 gs = stack.pop() ?? init_gs
@@ -2785,7 +2810,7 @@ fn render_page_annotations(
                                         }
                                         match stream_opt {
                                             Option.Some(sref) => {
-                                                let ags = base_gs
+                                                let ags = base_gs.clone()
                                                 match dict_get(ad, "Rect") {
                                                     Option.Some(PdfObj.Array(rc)) => {
                                                         if rc.len() >= 4 {

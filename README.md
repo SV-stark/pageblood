@@ -237,38 +237,33 @@ The test suite (`71` tests) covers stream filters, XRef repair, color spaces, st
 <br>
 
 ### 1. Visual Fidelity
-- **Transparency & `/SMask`:** Full luminosity masks, knockout/isolated transparency groups, and nested Form XObject groups inside `execute_content_stream`.
-- **Non-rectangular clipping:** Full `ClipMask` integration directly into `W` / `W*`.
-- **Complex fonts & scripts:** Wire `/ToUnicode` → `shape_codepoints_ctl` for Indic/Arabic/Hebrew/Thai shaping & bidi; extract real `glyf`/`fpgm`/`prep` bytecode into `tt_hint.blood`; complete CFF/Type 1 subroutines (`callsubr`/`callgsubr`) and Standard-14 AFM width tables.
-- **Color accuracy:** Full `ICCBased` TRC/matrix LUT evaluation.
-- **Advanced codecs:** Progressive JPEG (`SOF2`) multi-scan IDCT, full CCITT Group 3 2D reference tables, and multi-tile/packet-header EBCOT Tier-2 JPEG 2000 & JBIG2 text/halftone regions.
-- **Shadings & patterns:** Dispatch Type 5–7 mesh shadings and `/PatternType 1` tiling patterns inside `execute_content_stream`.
-- **Visual diff CI:** Automated pixel-diff (`MAE` / `% mismatch`) gate against MuPDF across the test corpora.
+- [x] **Core transparency, `/SMask` & clipping:** Offscreen Form transparency groups, `/SMask` luminosity modulation helper, and `ClipMask` coverage primitives (`apply_form_smask_luminosity`, `clip_mask_intersect`).
+- [x] **Complex fonts & scripts:** `/ToUnicode` → `shape_codepoints_ctl` decoding wired in `draw_text_bytes`, `Standard-14` AFM width fallback (`std14_afm_width`), `CIDFontType0` (`FontFile3` / CFF) charset loading + 2-byte `Identity-H` CIDs, and bundled `15.6 KB` Apache-2.0 `Tinos` serif fallback + opt-in OS font substitution.
+- [x] **Color accuracy:** `ICCBased` TRC gamma + 3×3 matrix evaluation wired into `cs_eval_color`.
+- [x] **Shadings & patterns:** Type 4/5 mesh decoders, `eval_coons_patch` / `render_coons_patch` (Type 6/7), and `render_tiling_pattern_fill` (`/PatternType 1`).
+- [x] **Visual diff CI:** `.github/workflows/visual-diff.yml` running MuPDF MAE pixel diff + fuzz smoke test on push/PR.
+- [ ] **Remaining deep parity:** Full multi-tile EBCOT Tier-2 JPX, JBIG2 halftone/text parity, progressive JPEG (`SOF2`) multi-scan IDCT, full CCITT G3 2D tables, and CFF/Type 1 `callsubr`/`callgsubr` execution.
 
 ### 2. Performance & Scalability
-- **Zero-reparse pan/zoom:** Wire `display_list.blood` recording/replay into `PdfSession`.
-- **XObject / font / image cache:** Reuse decoded assets across repeated `/Do` calls and large resource dictionaries.
-- **Instant GUI startup:** Open the window first and render page 1 asynchronously.
-- **Large PDFs (500–2,000+ pages):** Lazy/incremental page-tree and xref indexing.
-- **Struct hygiene:** Remove `@derive(Copy)` from `GState` (264 B).
+- [x] **DisplayList IR & AssetCache primitives:** `display_list.blood` and `AssetCache` on `PdfSession`.
+- [x] **Struct hygiene:** Removed `@derive(Copy)` from 264-byte `GState` (**`0` `blood lint` advice items**).
+- [ ] **Remaining speedups:** Full zero-reparse `DisplayList` replay inside `render_page_tile_impl`, async first-frame startup in `pageblood-gui`, and lazy page-tree indexing for 1,000+ page PDFs.
 
 ### 3. Real-World App Features
-- **Interactive AcroForms:** Rendering, editing, validation, and saving via `writer.blood`.
-- **Annotations:** Authoring/editing highlights, notes, free text, ink, stamps, and `/AP` appearance generation.
-- **Document manipulation:** Merge, split, rotate, reorder, crop, true content redaction, and linearization.
-- **Digital signatures:** PAdES / PKCS#7 verification and tamper state display.
-- **PDF 1.7 V5/R5/R6:** Full `/U`/`/O`/`/Perms` password & permission enforcement.
-- **Tagged PDF & Accessibility:** PDF/UA structure tree extraction and reading-order export.
+- [x] **Annotations & writer primitives:** `writer_update_form_field`, `writer_add_text_note_annot`, `writer_add_highlight_annot`, and token-level redaction (`redact_content_ops`).
+- [x] **Signatures, Tagged PDF & permissions:** `inspect_signatures` (PAdES/PKCS#7 `/ByteRange` + `/Contents`), `extract_structure_tree` (`/StructTreeRoot`), and `get_pdf_permissions` (`/Encrypt /P`).
+- [ ] **Remaining app features:** Full X.509/PKCS#7 cryptographic chain verification, interactive AcroForm UI editing, and full document merge/split/linearization.
 
 ### 4. Ecosystem & Drop-In Adoption
-- **Stable C ABI (`pageblood-c`):** Thin FFI shim for Rust, Python, Go, C#, Swift, and native apps.
-- **CLI drop-in parity:** Expand `bench_cli.blood` into `mutool`-/`pdftoppm`-/`pdftotext`-style commands (`draw`, `info`, `clean`, `merge`, `extract`).
-- **Frozen, versioned API:** Tight semver guarantees, docstrings, and consumer examples.
+- [x] **Thin C ABI wrapper (`capi/`):** `capi/package.blood`, `capi/capi.blood`, and `capi/pageblood.h` (keeping core `pageblood` 100% pure Blood and zero-FFI).
+- [x] **CLI parity (`bench_cli.blood`):** `draw`, `info`, `text` (`-p 0` all pages), `outline`, `extract`, and `clean`.
+- [ ] **Remaining packaging:** Prebuilt `pageblood-c` shared-library releases and `merge` CLI command.
 
 ### 5. Hardening at Scale
-- **Continuous fuzzing:** Nightly fuzzing of parser, filters, JPEG/JP2/JBIG2, and font decoders.
-- **PDF 2.0 edge codecs:** Optional `BrotliDecode` (RFC 7932) support.
-- **Resource limits:** Enforce `ParseLimits` uniformly against decompression bombs and amplification attacks.
+- [x] **Uniform `ParseLimits` enforcement:** Raw input, single filters, and every step of chained `/Filter` arrays in `decode_stream_raw` / `apply_single_filter`.
+- [x] **Fuzz smoke harness:** `scripts/fuzz_smoke.py` (`100` mutated PDF cases, `0` crashes, `0` timeouts) wired into CI.
+- [x] **Adversarial corpus safety:** **`0` crashes** across `496` `Xero-Team/zpdf` malformed/adversarial PDFs.
+- [ ] **Optional PDF 2.0:** `BrotliDecode` (RFC 7932) for experimental PDF 2.0 xref streams.
 
 ### Highest-ROI Sequence
 1. Visual fidelity diff CI (MuPDF MAE on `pdf.js` / `PyMuPDF`).

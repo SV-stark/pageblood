@@ -144,3 +144,161 @@ pub fn validate_pdfa_basic(doc: PdfDoc, is_pdfa_1b: bool) -> Vec<PdfaIssue> {
     }
     issues
 }
+
+pub struct SignatureInfo {
+    pub field_name: str,
+    pub filter: str,
+    pub subfilter: str,
+    pub signer: str,
+    pub reason: str,
+    pub byte_range_ok: bool,
+    pub contents_len: u64,
+}
+
+// Inspect AcroForm /FT /Sig signature dictionaries (PAdES / PKCS#7 metadata & ByteRange check).
+pub fn inspect_signatures(doc: PdfDoc) -> Vec<SignatureInfo> {
+    let out: Vec<SignatureInfo> = []
+    let root_ref = match dict_get_ref(doc.trailer, "Root") {
+        Option.Some(rr) => rr,
+        Option.None => return out,
+    }
+    let cat_opt: Option<PdfObj> = try { Option.Some(get_object(doc, root_ref.num)?) } catch { PdfError { .. } => Option.None }
+    let cat = match cat_opt {
+        Option.Some(PdfObj.Dict(d)) => d,
+        _ => return out,
+    }
+    let acro_opt: Option<PdfObj> = match dict_get(cat, "AcroForm") {
+        Option.Some(a) => try { Option.Some(resolve(doc, a.clone())?) } catch { PdfError { .. } => Option.None },
+        Option.None => Option.None,
+    }
+    let acro = match acro_opt {
+        Option.Some(PdfObj.Dict(d)) => d,
+        _ => return out,
+    }
+    match dict_get(acro, "Fields") {
+        Option.Some(PdfObj.Array(fields)) => {
+            let i: u64 = 0
+            while i < fields.len() {
+                let fo: Option<PdfObj> = try { Option.Some(resolve(doc, fields[i].clone())?) } catch { PdfError { .. } => Option.None }
+                match fo {
+                    Option.Some(PdfObj.Dict(fd)) => {
+                        let ft = match dict_get_name(fd, "FT") { Option.Some(s) => s, Option.None => "" }
+                        if ft == "Sig" {
+                            let fname = match dict_get(fd, "T") { Option.Some(PdfObj.Str(bs)) => bytes_to_ascii(bs), _ => "" }
+                            let vo: Option<PdfObj> = match dict_get(fd, "V") {
+                                Option.Some(v) => try { Option.Some(resolve(doc, v.clone())?) } catch { PdfError { .. } => Option.None },
+                                Option.None => Option.None,
+                            }
+                            match vo {
+                                Option.Some(PdfObj.Dict(sd)) => {
+                                    let flt = match dict_get_name(sd, "Filter") { Option.Some(s) => s, Option.None => "" }
+                                    let sflt = match dict_get_name(sd, "SubFilter") { Option.Some(s) => s, Option.None => "" }
+                                    let nm = match dict_get(sd, "Name") { Option.Some(PdfObj.Str(bs)) => bytes_to_ascii(bs), _ => "" }
+                                    let rsn = match dict_get(sd, "Reason") { Option.Some(PdfObj.Str(bs)) => bytes_to_ascii(bs), _ => "" }
+                                    let clen: u64 = match dict_get(sd, "Contents") { Option.Some(PdfObj.Str(bs)) => bs.len(), _ => 0 }
+                                    let br_ok = match dict_get(sd, "ByteRange") {
+                                        Option.Some(PdfObj.Array(br)) => br.len() == 4,
+                                        _ => false,
+                                    }
+                                    out.push(SignatureInfo {
+                                        field_name: fname,
+                                        filter: flt,
+                                        subfilter: sflt,
+                                        signer: nm,
+                                        reason: rsn,
+                                        byte_range_ok: br_ok,
+                                        contents_len: clen,
+                                    })
+                                },
+                                _ => (),
+                            }
+                        }
+                    },
+                    _ => (),
+                }
+                i = i + 1
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+pub struct StructNode {
+    pub tag: str,
+    pub alt: str,
+    pub level: u64,
+}
+
+fn walk_struct_node(doc: PdfDoc, obj: PdfObj, mut out: Vec<StructNode>, level: u64) {
+    if level > 32 || out.len() >= 10_000 { return () }
+    let res: Option<PdfObj> = try { Option.Some(resolve(doc, obj)?) } catch { PdfError { .. } => Option.None }
+    match res {
+        Option.Some(PdfObj.Array(arr)) => {
+            let i: u64 = 0
+            while i < arr.len() {
+                walk_struct_node(doc, arr[i].clone(), mut out, level)
+                i = i + 1
+            }
+        },
+        Option.Some(PdfObj.Dict(d)) => {
+            let tag = match dict_get_name(d, "S") { Option.Some(s) => s, Option.None => "" }
+            let alt = match dict_get(d, "Alt") { Option.Some(PdfObj.Str(bs)) => bytes_to_ascii(bs), _ => "" }
+            if tag.len() > 0 {
+                out.push(StructNode { tag: tag, alt: alt, level: level })
+            }
+            match dict_get(d, "K") {
+                Option.Some(k) => walk_struct_node(doc, k.clone(), mut out, level + 1),
+                Option.None => (),
+            }
+        },
+        _ => (),
+    }
+}
+
+// Extract Tagged PDF / PDF/UA structure tree nodes from /Catalog -> /StructTreeRoot.
+pub fn extract_structure_tree(doc: PdfDoc) -> Vec<StructNode> {
+    let out: Vec<StructNode> = []
+    let root_ref = match dict_get_ref(doc.trailer, "Root") {
+        Option.Some(rr) => rr,
+        Option.None => return out,
+    }
+    let cat_opt: Option<PdfObj> = try { Option.Some(get_object(doc, root_ref.num)?) } catch { PdfError { .. } => Option.None }
+    let cat = match cat_opt {
+        Option.Some(PdfObj.Dict(d)) => d,
+        _ => return out,
+    }
+    match dict_get(cat, "StructTreeRoot") {
+        Option.Some(st_obj) => {
+            let st_res: Option<PdfObj> = try { Option.Some(resolve(doc, st_obj.clone())?) } catch { PdfError { .. } => Option.None }
+            match st_res {
+                Option.Some(PdfObj.Dict(st)) => {
+                    match dict_get(st, "K") {
+                        Option.Some(k) => walk_struct_node(doc, k.clone(), mut out, 0),
+                        Option.None => (),
+                    }
+                },
+                _ => (),
+            }
+        },
+        Option.None => (),
+    }
+    out
+}
+
+// Return the raw PDF /Encrypt /P permission bitmask, or 0 if unencrypted/missing.
+pub fn get_pdf_permissions(doc: PdfDoc) -> i64 {
+    match dict_get(doc.trailer, "Encrypt") {
+        Option.Some(enc_obj) => {
+            let enc_res: Option<PdfObj> = try { Option.Some(resolve(doc, enc_obj.clone())?) } catch { PdfError { .. } => Option.None }
+            match enc_res {
+                Option.Some(PdfObj.Dict(ed)) => match dict_get_int(ed, "P") {
+                    Option.Some(p) => p,
+                    Option.None => 0,
+                },
+                _ => 0,
+            }
+        },
+        Option.None => 0,
+    }
+}

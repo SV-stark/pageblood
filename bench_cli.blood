@@ -30,20 +30,114 @@ fn load_os_fallback_fonts(mut doc: PdfDoc) needs { std.sys.Host } {
     }
 }
 
-// Supports both legacy positional args (`<input.pdf> [out.png] [dpi]`)
-// and mutool-draw-style flags (`-o <out.png> -r <dpi> -p <page> <input.pdf>`).
+fn print_pdf_info(doc: PdfDoc) needs { std.sys.Stdio } fails { PdfError, std.sys.IoError } {
+    let pages = get_page_refs(doc)?
+    let enc = if dict_get(doc.trailer, "Encrypt").is_some() { "yes" } else { "no" }
+    std.sys.Stdio.write_out("Pages: ${pages.len()}\n")?
+    std.sys.Stdio.write_out("Encrypted: $enc\n")?
+    if pages.len() > 0 {
+        let (w, h) = page_size_pt(doc, 0)?
+        std.sys.Stdio.write_out("Page 1: ${w}x${h} pt\n")?
+    }
+    match dict_get(doc.trailer, "Info") {
+        Option.Some(info_obj) => {
+            let info_res = try { resolve(doc, info_obj.clone())? } catch { PdfError { .. } => PdfObj.Null }
+            match info_res {
+                PdfObj.Dict(idict) => {
+                    let keys: [str; 4] = ["Title", "Author", "Creator", "Producer"]
+                    let ki: u64 = 0
+                    while ki < 4 {
+                        match dict_get(idict, keys[ki]) {
+                            Option.Some(PdfObj.Str(bs)) => {
+                                let v = bytes_to_ascii(bs)
+                                std.sys.Stdio.write_out("${keys[ki]}: $v\n")?
+                            },
+                            _ => (),
+                        }
+                        ki = ki + 1
+                    }
+                },
+                _ => (),
+            }
+        },
+        Option.None => (),
+    }
+}
+
+fn print_pdf_text(doc: PdfDoc, page_idx: u64, all_pages: bool) needs { std.sys.Stdio } fails { PdfError, std.sys.IoError } {
+    if all_pages {
+        let pages = get_page_refs(doc)?
+        let pi: u64 = 0
+        while pi < pages.len() {
+            if pi > 0 { std.sys.Stdio.write_out("\n--- page ${pi + 1} ---\n")? }
+            let txt = extract_page_text_clean(doc, pi)?
+            std.sys.Stdio.write_out(txt)?
+            std.sys.Stdio.write_out("\n")?
+            pi = pi + 1
+        }
+    } else {
+        let txt = extract_page_text_clean(doc, page_idx)?
+        std.sys.Stdio.write_out(txt)?
+        std.sys.Stdio.write_out("\n")?
+    }
+}
+
+fn print_pdf_outlines(doc: PdfDoc) needs { std.sys.Stdio } fails { PdfError, std.sys.IoError } {
+    let items = get_outlines(doc)?
+    if items.len() == 0 {
+        std.sys.Stdio.write_out("(no outlines)\n")?
+        return ()
+    }
+    let i: u64 = 0
+    while i < items.len() {
+        let it = items[i]
+        let pad: u64 = 0
+        while pad < it.level {
+            std.sys.Stdio.write_out("  ")?
+            pad = pad + 1
+        }
+        std.sys.Stdio.write_out("${it.title}\n")?
+        i = i + 1
+    }
+}
+
+fn print_pdf_extract_summary(doc: PdfDoc) needs { std.sys.Stdio } fails { PdfError, std.sys.IoError } {
+    let pages = get_page_refs(doc)?
+    let sigs = inspect_signatures(doc)
+    let st = extract_structure_tree(doc)
+    std.sys.Stdio.write_out("Pages: ${pages.len()}\n")?
+    std.sys.Stdio.write_out("Signatures: ${sigs.len()}\n")?
+    std.sys.Stdio.write_out("StructTree nodes: ${st.len()}\n")?
+    let pi: u64 = 0
+    while pi < pages.len() {
+        let txt = try { extract_page_text_clean(doc, pi)? } catch { PdfError { .. } => "" }
+        let links = try { get_page_links(doc, pi)? } catch { PdfError { .. } => [] }
+        std.sys.Stdio.write_out("  page ${pi + 1}: text_bytes=${txt.len()} links=${links.len()}\n")?
+        pi = pi + 1
+    }
+}
+
+// Supports legacy positional args (`<input.pdf> [out.png] [dpi]`),
+// mutool-draw-style flags (`-o <out.png> -r <dpi> -p <page> <input.pdf>`),
+// and subcommands: `info`, `text` (`-p 0` = all pages), `outline`, `extract`, `clean`.
 pub fn main() needs { std.sys.Host } {
     let args = std.os.args()
     if args.len() < 1 {
-        std.sys.Stdio.eprintln("usage: pageblood [-o out.png] [-r dpi] [-p page] <input.pdf> [out.png] [dpi]")
+        std.sys.Stdio.eprintln("usage: pageblood [info|text|outline|extract|clean] [-o out] [-r dpi] [-p page] <input.pdf> [out.png] [dpi]")
         return ()
     }
+    let mode = "draw"
+    let all_pages = false
     let pdf_path = ""
     let out_path = "bench_out.png"
     let dpi: f64 = 144.0
     let page_idx: u64 = 0
     let pos_count: u64 = 0
     let i: u64 = 0
+    if args[0] == "info" || args[0] == "text" || args[0] == "outline" || args[0] == "extract" || args[0] == "clean" {
+        mode = args[0].clone()
+        i = 1
+    }
     while i < args.len() {
         let a = args[i].clone()
         if a == "-o" && i + 1 < args.len() {
@@ -54,7 +148,12 @@ pub fn main() needs { std.sys.Host } {
             i = i + 2
         } else if a == "-p" && i + 1 < args.len() {
             let p1 = try { std.num.parse_u64(args[i + 1])? } catch { std.Malformed { .. } => 1, std.Overflow { .. } => 1 }
-            if p1 > 0 { page_idx = p1 - 1 }
+            if p1 == 0 {
+                all_pages = true
+                page_idx = 0
+            } else {
+                page_idx = p1 - 1
+            }
             i = i + 2
         } else {
             if pos_count == 0 { pdf_path = a }
@@ -67,12 +166,35 @@ pub fn main() needs { std.sys.Host } {
         }
     }
     if pdf_path == "" {
-        std.sys.Stdio.eprintln("usage: pageblood [-o out.png] [-r dpi] [-p page] <input.pdf>")
+        std.sys.Stdio.eprintln("usage: pageblood [info|text|outline] [-o out.png] [-r dpi] [-p page] <input.pdf>")
         return ()
     }
     try {
         let raw = std.sys.Fs.read(pdf_path)?
         let doc = load_pdf(move raw)?
+        if mode == "info" {
+            print_pdf_info(doc)?
+            return ()
+        }
+        if mode == "text" {
+            print_pdf_text(doc, page_idx, all_pages)?
+            return ()
+        }
+        if mode == "outline" {
+            print_pdf_outlines(doc)?
+            return ()
+        }
+        if mode == "extract" {
+            print_pdf_extract_summary(doc)?
+            return ()
+        }
+        if mode == "clean" {
+            let w = writer_new(doc)
+            let cleaned = writer_finish(w, doc.bytes)
+            std.sys.Fs.write(out_path, cleaned)?
+            std.sys.Stdio.eprintln("cleaned bytes=${cleaned.len()} -> $out_path")
+            return ()
+        }
         load_os_fallback_fonts(mut doc)
         let pm = render_page_to_pixmap(doc, page_idx, dpi)?
         let png = encode_png_rgb(pm.width, pm.height, pm.rgb)

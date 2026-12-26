@@ -1,0 +1,33 @@
+name: Visual Diff (vs MuPDF)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*.blood'
+      - 'scripts/diff_mupdf.py'
+      - '.github/workflows/visual-diff.yml'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  visual-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python deps (MuPDF + Pillow)
+        run: pip install --quiet pymupdf pillow
+      - name: Install Blood
+        uses: anomalyco/blood@main
+      - name: Build pageblood CLI
+        run: blood build --release pageblood.main -o pageblood_bench
+      - name: Run fuzz smoke test (100 mutated cases)
+        run: python scripts/fuzz_smoke.py ./pageblood_bench "" 100
+      - name: Run MuPDF pixel diff on repo sample PDFs
+        run: |
+          for pdf in test_pdfjs.pdf test_pdfjs_rand.pdf; do
+            if [ -f "$pdf" ]; then
+              python scripts/diff_mupdf.py ./pageblood_bench "$pdf" 72
+            fi
+          done

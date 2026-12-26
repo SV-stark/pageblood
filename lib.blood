@@ -1043,3 +1043,33 @@ test "apply form smask luminosity modulates alpha" {
     assert dst.rgb[0] == 0       // white mask -> fully opaque black src
     assert dst.rgb[3] == 255     // black mask -> white dst preserved
 }
+
+test "coons patch, tiling pattern, and ICCBased eval" {
+    let pm = pixmap_white(16, 16)
+    let red = Color { r: 1.0, g: 0.0, b: 0.0 }
+    let blue = Color { r: 0.0, g: 0.0, b: 1.0 }
+    let (px, py, pc) = eval_coons_patch((0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0), red, blue, red, blue, 0.5, 0.5)
+    assert px > 4.9 && px < 5.1 && py > 4.9 && py < 5.1 && pc.r > 0.4 && pc.b > 0.4
+    render_coons_patch(mut pm, (0.0, 0.0), (15.0, 0.0), (0.0, 15.0), (15.0, 15.0), red, blue, red, blue, 2, 1.0, ClipRect { x0: 0.0, y0: 0.0, x1: 15.0, y1: 15.0 })
+    let cell = Pixmap { width: 2, height: 2, channels: 3, rgb: [0,0,0, 255,255,255, 255,255,255, 0,0,0] }
+    let info = TilingPatternInfo { paint_type: 1, tiling_type: 1, x_step: 2.0, y_step: 2.0, bbox_x0: 0.0, bbox_y0: 0.0, bbox_x1: 2.0, bbox_y1: 2.0 }
+    render_tiling_pattern_fill(mut pm, cell, info, ClipRect { x0: 0.0, y0: 0.0, x1: 8.0, y1: 8.0 }, 1.0)
+    assert pm.rgb[0] == 0 && pm.rgb[3] == 255
+    let icc1 = cs_eval_color(ColorSpace.ICCBased { n_components: 1 }, [0.5])
+    assert icc1.r > 0.25 && icc1.r < 0.40
+}
+
+test "annot writers, signature inspect, StructTree, and permissions" {
+    let base = std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R/StructTreeRoot<</K<</S/Document/K<</S/P/Alt(hi)>>>>>>/AcroForm<</Fields[<</FT/Sig/T(Sig1)/V<</Filter/Adobe.PPKLite/SubFilter/adbe.pkcs7.detached/Name(Alice)/Reason(Test)/ByteRange[0 10 20 30]/Contents(abc)>>>>]>>>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Size 3/Root 1 0 R>>\nstartxref\n0\n%%EOF\n")
+    let doc = load_pdf(move base)?
+    assert get_pdf_permissions(doc) == 0
+    let sigs = inspect_signatures(doc)
+    assert sigs.len() == 1 && sigs[0].signer == "Alice" && sigs[0].byte_range_ok && sigs[0].contents_len == 3
+    let st = extract_structure_tree(doc)
+    assert st.len() == 2 && st[0].tag == "Document" && st[1].tag == "P" && st[1].alt == "hi"
+    let w = writer_new(doc)
+    writer_add_text_note_annot(mut w, 3, 0, 10.0, 20.0, 30.0, 40.0, "Note (1)")
+    writer_add_highlight_annot(mut w, 4, 0, 10.0, 20.0, 50.0, 35.0, 1.0, 1.0, 0.0)
+    let out = writer_finish(w, doc.bytes)
+    assert out.len() > doc.bytes.len()
+}
