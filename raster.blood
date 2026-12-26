@@ -1283,6 +1283,23 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                 _ => (),
                                             }
                                         }
+                                        if loaded_ttf.is_none() && cff_b.len() == 0 && t1_b.len() == 0 && doc.sys_fonts.len() > 0 {
+                                            match resolve(doc, fd[fi].val.clone())? {
+                                                PdfObj.Dict(fdef_s) => {
+                                                    let bname = match dict_get_name(fdef_s, "BaseFont") {
+                                                        Option.Some(bn) => bn,
+                                                        Option.None => "",
+                                                    }
+                                                    match match_system_font(doc.sys_fonts, bname) {
+                                                        Option.Some(fb) => {
+                                                            loaded_ttf = parse_ttf(move fb)
+                                                        },
+                                                        Option.None => (),
+                                                    }
+                                                },
+                                                _ => (),
+                                            }
+                                        }
                                         fonts.push(FontEntry {
                                             name: fname,
                                             ttf: loaded_ttf,

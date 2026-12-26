@@ -790,11 +790,114 @@ pub enum XRefEntry {
     Compressed { objstm: u64, index: u64 },
 }
 
+pub struct SysFont {
+    pub key: str,
+    pub bytes: Vec<u8>,
+}
+
 pub struct PdfDoc {
     pub bytes: Vec<u8>,
     pub xref: Vec<XRefEntry>,
     pub trailer: Vec<DictEntry>,
     pub password: str,
+    pub sys_fonts: Vec<SysFont>,
+}
+
+pub fn doc_add_system_font(mut doc: PdfDoc, key: str, move font_bytes: Vec<u8>) {
+    doc.sys_fonts.push(SysFont { key: key.clone(), bytes: font_bytes })
+}
+
+fn ascii_lower_str(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c >= 65 && c <= 90 { out.push_byte(c + 32) } else { out.push_byte(c) }
+        i = i + 1
+    }
+    bytes_to_ascii(std.bytes.Bytes.into_vec(move out))
+}
+
+fn str_contains(hay: str, needle: str) -> bool {
+    let hb = std.bytes.of_str(hay)
+    let nb = std.bytes.of_str(needle)
+    if nb.len() == 0 { return true }
+    if nb.len() > hb.len() { return false }
+    let i: u64 = 0
+    while i + nb.len() <= hb.len() {
+        let ok = true
+        let j: u64 = 0
+        while j < nb.len() {
+            if hb[i + j] != nb[j] { ok = false; break }
+            j = j + 1
+        }
+        if ok { return true }
+        i = i + 1
+    }
+    false
+}
+
+fn sys_font_find_key(fonts: [SysFont], key: str) -> Option<Vec<u8>> {
+    let i: u64 = 0
+    while i < fonts.len() {
+        if fonts[i].key == key {
+            return Option.Some(fonts[i].bytes.clone())
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+// Match an unembedded PDF /BaseFont name against registered OS/host fallback TTFs.
+pub fn match_system_font(fonts: [SysFont], base_font: str) -> Option<Vec<u8>> {
+    if fonts.len() == 0 { return Option.None }
+    let b = std.bytes.of_str(base_font)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 43 { start = i + 1; break }
+        i = i + 1
+    }
+    let clean = if start > 0 && start < b.len() {
+        bytes_to_ascii(b[start..b.len()])
+    } else {
+        base_font.clone()
+    }
+    let norm = ascii_lower_str(clean)
+    match sys_font_find_key(fonts, norm) {
+        Option.Some(fb) => return Option.Some(fb),
+        Option.None => (),
+    }
+    if str_contains(norm, "narrow") || str_contains(norm, "condensed") {
+        match sys_font_find_key(fonts, "arialnarrow") {
+            Option.Some(fb) => return Option.Some(fb),
+            Option.None => (),
+        }
+    }
+    if str_contains(norm, "times") || str_contains(norm, "serif") || str_contains(norm, "georgia") || str_contains(norm, "garamond") || str_contains(norm, "palatino") || str_contains(norm, "cambria") {
+        match sys_font_find_key(fonts, "times") {
+            Option.Some(fb) => return Option.Some(fb),
+            Option.None => (),
+        }
+    }
+    if str_contains(norm, "courier") || str_contains(norm, "mono") || str_contains(norm, "consolas") {
+        match sys_font_find_key(fonts, "courier") {
+            Option.Some(fb) => return Option.Some(fb),
+            Option.None => (),
+        }
+    }
+    if str_contains(norm, "bold") {
+        match sys_font_find_key(fonts, "arialbd") {
+            Option.Some(fb) => return Option.Some(fb),
+            Option.None => (),
+        }
+    }
+    match sys_font_find_key(fonts, "arial") {
+        Option.Some(fb) => return Option.Some(fb),
+        Option.None => (),
+    }
+    Option.Some(fonts[0].bytes.clone())
 }
 
 pub fn find_startxref(data: [u8]) -> u64 fails { PdfError } {
@@ -1107,7 +1210,7 @@ pub fn load_pdf(move bytes: Vec<u8>) -> PdfDoc fails { PdfError } {
             if rt.len() == 0 {
                 fail PdfError { msg: "startxref not found and repair failed", at: 0 }
             }
-            return PdfDoc { bytes: bytes, xref: rx, trailer: rt, password: "" }
+            return PdfDoc { bytes: bytes, xref: rx, trailer: rt, password: "", sys_fonts: [] }
         },
         Option.Some(start) => {
             let cur = start
@@ -1134,7 +1237,7 @@ pub fn load_pdf(move bytes: Vec<u8>) -> PdfDoc fails { PdfError } {
                             if rt.len() == 0 {
                                 fail PdfError { msg: "xref parse failed and repair failed", at: cur }
                             }
-                            return PdfDoc { bytes: bytes, xref: rx, trailer: rt, password: "" }
+                            return PdfDoc { bytes: bytes, xref: rx, trailer: rt, password: "", sys_fonts: [] }
                         }
                         break
                     },
@@ -1154,12 +1257,12 @@ pub fn load_pdf(move bytes: Vec<u8>) -> PdfDoc fails { PdfError } {
                     },
                 }
             }
-            let doc = PdfDoc { bytes: bytes, xref: xref, trailer: first_trailer, password: "" }
+            let doc = PdfDoc { bytes: bytes, xref: xref, trailer: first_trailer, password: "", sys_fonts: [] }
             let pages_ok: bool = try { get_page_refs(doc)?.len() > 0 } catch { PdfError { .. } => false }
             if !pages_ok {
                 let (rx, rt) = repair_xref(doc.bytes)
                 if rt.len() > 0 {
-                    return PdfDoc { bytes: doc.bytes, xref: rx, trailer: rt, password: "" }
+                    return PdfDoc { bytes: doc.bytes, xref: rx, trailer: rt, password: "", sys_fonts: [] }
                 }
             }
             doc

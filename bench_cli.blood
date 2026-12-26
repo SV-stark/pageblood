@@ -1,5 +1,35 @@
 namespace pageblood
 
+fn try_load_sys_font(mut doc: PdfDoc, key: str, path: str) needs { std.sys.Host } {
+    try {
+        let fb = std.sys.Fs.read(path)?
+        if fb.len() > 0 {
+            doc_add_system_font(mut doc, key, move fb)
+        }
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+fn load_os_fallback_fonts(mut doc: PdfDoc) needs { std.sys.Host } {
+    // Bundled Apache 2.0 metric-compatible Times serif fallback (15.6 KB WinAnsi subset)
+    try_load_sys_font(mut doc, "times", "assets/fonts/Tinos-Regular-WinAnsi.ttf")
+    // Windows standard fonts (override/augment when available)
+    try_load_sys_font(mut doc, "arialnarrow", "C:\\Windows\\Fonts\\ARIALN.TTF")
+    try_load_sys_font(mut doc, "arial", "C:\\Windows\\Fonts\\arial.ttf")
+    try_load_sys_font(mut doc, "arialbd", "C:\\Windows\\Fonts\\arialbd.ttf")
+    if doc.sys_fonts.len() <= 1 {
+        try_load_sys_font(mut doc, "times", "C:\\Windows\\Fonts\\times.ttf")
+    }
+    try_load_sys_font(mut doc, "courier", "C:\\Windows\\Fonts\\cour.ttf")
+    // Linux common fallbacks
+    if doc.sys_fonts.len() <= 1 {
+        try_load_sys_font(mut doc, "arial", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+        try_load_sys_font(mut doc, "arialbd", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+        try_load_sys_font(mut doc, "courier", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf")
+    }
+}
+
 // Supports both legacy positional args (`<input.pdf> [out.png] [dpi]`)
 // and mutool-draw-style flags (`-o <out.png> -r <dpi> -p <page> <input.pdf>`).
 pub fn main() needs { std.sys.Host } {
@@ -43,6 +73,7 @@ pub fn main() needs { std.sys.Host } {
     try {
         let raw = std.sys.Fs.read(pdf_path)?
         let doc = load_pdf(move raw)?
+        load_os_fallback_fonts(mut doc)
         let pm = render_page_to_pixmap(doc, page_idx, dpi)?
         let png = encode_png_rgb(pm.width, pm.height, pm.rgb)
         std.sys.Fs.write(out_path, png)?

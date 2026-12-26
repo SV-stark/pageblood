@@ -297,3 +297,5 @@ By submitting a pull request, you agree that your contribution will be licensed 
 ## License
 
 MIT © [SV-stark](https://github.com/SV-stark). See [LICENSE](LICENSE) for details.
+
+- Bundled fallback serif subset ([`assets/fonts/Tinos-Regular-WinAnsi.ttf`](assets/fonts/Tinos-Regular-WinAnsi.ttf), `15.6 KB`, WinAnsi/Latin-1): **Tinos** — [Apache License 2.0](assets/fonts/TINOS_APACHE_2.0_LICENSE.txt).
