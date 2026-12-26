@@ -307,6 +307,17 @@ fn fill_rect_fast(mut pm: Pixmap, rx0: f64, ry0: f64, rx1: f64, ry1: f64, col: C
     let x_lim = if x1 < pw { x1 } else { pw }
     let y_lim = if y1 < pm.height { y1 } else { pm.height }
     let is_rgba = ch == 4
+    if alpha >= 0.999 {
+        let cr = (clamp01(col.r) * 255.0 + 0.5).to_u8()
+        let cg = (clamp01(col.g) * 255.0 + 0.5).to_u8()
+        let cb = (clamp01(col.b) * 255.0 + 0.5).to_u8()
+        let y = y0
+        while y < y_lim {
+            fill_span_u8(mut pm, y, x0, x_lim, cr, cg, cb)
+            y = y + 1
+        }
+        return ()
+    }
     let a_fp = (a * 256.0 + 0.5).to_u64()
     if a_fp > 256 { a_fp = 256 }
     let inv_fp = 256 - a_fp
@@ -927,9 +938,12 @@ fn stroke_segments_aa(mut pm: Pixmap, segs: [Seg], width_px: f64, col: Color, al
 
 pub struct FontEntry {
     pub name: str,
+    pub base_font: str,
     pub ttf: Option<TtfFont>,
     pub cff_bytes: Vec<u8>,
     pub cff_cs_off: u64,
+    pub cff_cs_idx: Option<CffIndex>,
+    pub cff_charset_off: Option<u64>,
     pub type1_bytes: Vec<u8>,
     pub is_cid: bool,
     pub cid_to_gid: Vec<u8>,
@@ -1282,28 +1296,53 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                 _ => (),
                                             }
                                         }
-                                        if loaded_ttf.is_none() && cff_b.len() == 0 && t1_b.len() == 0 && doc.sys_fonts.len() > 0 {
-                                            match resolve(doc, fd[fi].val.clone())? {
-                                                PdfObj.Dict(fdef_s) => {
-                                                    let bname = match dict_get_name(fdef_s, "BaseFont") {
-                                                        Option.Some(bn) => bn,
-                                                        Option.None => "",
-                                                    }
-                                                    match match_system_font(doc.sys_fonts, bname) {
-                                                        Option.Some(fb) => {
-                                                            loaded_ttf = parse_ttf(move fb)
-                                                        },
-                                                        Option.None => (),
-                                                    }
-                                                },
-                                                _ => (),
-                                            }
+                                        let bfont_name = fname.clone()
+                                        match resolve(doc, fd[fi].val.clone())? {
+                                            PdfObj.Dict(fdef_s) => {
+                                                match dict_get_name(fdef_s, "BaseFont") {
+                                                    Option.Some(bn) => {
+                                                        bfont_name = bn.clone()
+                                                        if loaded_ttf.is_none() && cff_b.len() == 0 && t1_b.len() == 0 && doc.sys_fonts.len() > 0 {
+                                                            match match_system_font(doc.sys_fonts, bn) {
+                                                                Option.Some(fb) => {
+                                                                    loaded_ttf = parse_ttf(move fb)
+                                                                },
+                                                                Option.None => (),
+                                                            }
+                                                        }
+                                                    },
+                                                    Option.None => {
+                                                        if loaded_ttf.is_none() && cff_b.len() == 0 && t1_b.len() == 0 && doc.sys_fonts.len() > 0 {
+                                                            match match_system_font(doc.sys_fonts, "") {
+                                                                Option.Some(fb) => {
+                                                                    loaded_ttf = parse_ttf(move fb)
+                                                                },
+                                                                Option.None => (),
+                                                            }
+                                                        }
+                                                    },
+                                                }
+                                            },
+                                            _ => (),
+                                        }
+                                        let hoisted_cs_idx: Option<CffIndex> = if cff_b.len() > 0 && cff_off > 0 {
+                                            parse_cff_index(cff_b, cff_off)
+                                        } else {
+                                            Option.None
+                                        }
+                                        let hoisted_charset: Option<u64> = if cff_b.len() > 0 && cff_off > 0 && is_cid {
+                                            cff_find_charset_offset(cff_b)
+                                        } else {
+                                            Option.None
                                         }
                                         fonts.push(FontEntry {
                                             name: fname,
+                                            base_font: bfont_name,
                                             ttf: loaded_ttf,
                                             cff_bytes: cff_b,
                                             cff_cs_off: cff_off,
+                                            cff_cs_idx: hoisted_cs_idx,
+                                            cff_charset_off: hoisted_charset,
                                             type1_bytes: t1_b,
                                             is_cid: is_cid,
                                             cid_to_gid: cid_map,
@@ -1724,8 +1763,8 @@ fn draw_text_bytes(
             // Try embedded CFF (FontFile3) Type 2 or Type 1 (FontFile) charstrings; fall back to vector stroke font.
             let use_cff = fentry.cff_bytes.len() > 0 && fentry.cff_cs_off > 0
             let use_t1 = !use_cff && fentry.type1_bytes.len() > 0
-            let cff_cs_opt: Option<CffIndex> = if use_cff { parse_cff_index(fentry.cff_bytes, fentry.cff_cs_off) } else { Option.None }
-            let cff_charset_opt: Option<u64> = if use_cff && fentry.is_cid { cff_find_charset_offset(fentry.cff_bytes) } else { Option.None }
+            let cff_cs_opt = fentry.cff_cs_idx
+            let cff_charset_opt = fentry.cff_charset_off
             let fsize = gs.font_size
             let hscale = gs.horiz_scale / 100.0
             let sw = fsize * 0.09
@@ -1816,7 +1855,7 @@ fn draw_text_bytes(
                     }
                 }
                 if !have_width && code >= 32 && code <= 126 {
-                    adv = std14_afm_width(fentry.name, code)
+                    adv = std14_afm_width(fentry.base_font, code)
                 }
                 if !drawn_cff && gs.render_mode != 3 && raw_segs.len() > 0 {
                     let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
@@ -2897,15 +2936,15 @@ pub fn render_page_to_rgba(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap fai
     }
     let eff_dpi = dpi
     let scale = eff_dpi / 72.0
-    let pw = (w_pt * scale + 0.5).to_u64()
-    let ph = (h_pt * scale + 0.5).to_u64()
+    let pw = (w_pt * scale + 0.999).to_u64()
+    let ph = (h_pt * scale + 0.999).to_u64()
     let max_side: u64 = 4096
     if pw > max_side || ph > max_side {
         let larger = if pw > ph { pw } else { ph }
         eff_dpi = eff_dpi * (max_side.to_f64() / larger.to_f64())
         scale = eff_dpi / 72.0
-        pw = (w_pt * scale + 0.5).to_u64()
-        ph = (h_pt * scale + 0.5).to_u64()
+        pw = (w_pt * scale + 0.999).to_u64()
+        ph = (h_pt * scale + 0.999).to_u64()
     }
     if pw > max_side { pw = max_side }
     if ph > max_side { ph = max_side }
@@ -2922,16 +2961,16 @@ pub fn render_page_to_pixmap(doc: PdfDoc, page_index: u64, dpi: f64) -> Pixmap f
     }
     let eff_dpi = dpi
     let scale = eff_dpi / 72.0
-    let pw = (w_pt * scale + 0.5).to_u64()
-    let ph = (h_pt * scale + 0.5).to_u64()
+    let pw = (w_pt * scale + 0.999).to_u64()
+    let ph = (h_pt * scale + 0.999).to_u64()
     // Cap huge poster pages to prevent runaway memory/timeout (max 4096 px side)
     let max_side: u64 = 4096
     if pw > max_side || ph > max_side {
         let larger = if pw > ph { pw } else { ph }
         eff_dpi = eff_dpi * (max_side.to_f64() / larger.to_f64())
         scale = eff_dpi / 72.0
-        pw = (w_pt * scale + 0.5).to_u64()
-        ph = (h_pt * scale + 0.5).to_u64()
+        pw = (w_pt * scale + 0.999).to_u64()
+        ph = (h_pt * scale + 0.999).to_u64()
     }
     if pw > max_side { pw = max_side }
     if ph > max_side { ph = max_side }
