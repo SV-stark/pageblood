@@ -1,46 +1,61 @@
-# pageblood
+<h1 align="center">pageblood</h1>
 
-[![PDF.js Corpus Test](https://github.com/SV-stark/pageblood/actions/workflows/pdfjs-corpus.yml/badge.svg)](https://github.com/SV-stark/pageblood/actions/workflows/pdfjs-corpus.yml)
-[![GitHub Pages (WASM)](https://github.com/SV-stark/pageblood/actions/workflows/pages.yml/badge.svg)](https://sv-stark.github.io/pageblood/)
-[![Release](https://img.shields.io/github/v/release/SV-stark/pageblood)](https://github.com/SV-stark/pageblood/releases)
-[![pdf.js Corpus](https://img.shields.io/badge/pdf.js%20corpus-99.5%25%20(0%20crashes)-brightgreen)](https://github.com/SV-stark/pageblood/actions/workflows/pdfjs-corpus.yml)
-[![PyMuPDF Corpus](https://img.shields.io/badge/PyMuPDF%20corpus-100%25%20(198%2F198)-brightgreen)](https://github.com/pymupdf/PyMuPDF)
-[![Blood](https://img.shields.io/badge/Blood-0.0.23-red)](https://github.com/anomalyco/blood)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<p align="center"><b>A zero-dependency, pure-Blood PDF parser, text extractor, and software rasterizer.</b></p>
 
-A minimal, **zero-dependency pure-Blood PDF parser, text extractor, and software rasterizer**. Built with Blood `0.0.23` and `std.compress.deflate` only — no C bindings, no PDFium/MuPDF, and no external runtime dependencies.
+<p align="center">
+  <a href="https://github.com/SV-stark/pageblood/releases"><img src="https://img.shields.io/github/v/release/SV-stark/pageblood?style=flat&colorA=111111&colorB=c41224&label=release" alt="Release"></a>
+  <a href="https://github.com/SV-stark/pageblood/actions/workflows/pdfjs-corpus.yml"><img src="https://img.shields.io/badge/pdf.js_corpus-99.5%25_(0_crashes)-c41224?style=flat&colorA=111111&colorB=c41224" alt="pdf.js Corpus"></a>
+  <a href="https://github.com/pymupdf/PyMuPDF"><img src="https://img.shields.io/badge/PyMuPDF_corpus-100%25_(198%2F198)-c41224?style=flat&colorA=111111&colorB=c41224" alt="PyMuPDF Corpus"></a>
+  <a href="https://github.com/Xero-Team/zpdf"><img src="https://img.shields.io/badge/zpdf_adversarial-0_crashes_(496)-c41224?style=flat&colorA=111111&colorB=c41224" alt="zpdf Adversarial Corpus"></a>
+  <a href="https://github.com/SV-stark/pageblood/actions/workflows/pages.yml"><img src="https://img.shields.io/badge/WASM-512_KB-c41224?style=flat&colorA=111111&colorB=c41224" alt="WASM Size"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.23+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.23+"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=c41224" alt="MIT License"></a>
+</p>
 
-**[Try the live browser viewer (100% client-side WebAssembly) →](https://sv-stark.github.io/pageblood/)**
+**pageblood** parses, decrypts, extracts text from, and rasterizes PDFs using pure [Blood](https://github.com/anomalyco/blood) and `std.compress.deflate` only — no C bindings, no PDFium/MuPDF, no JavaScript engine, and no runtime dependencies. Run it natively on desktop/CLI or compile it to **~512 KB WebAssembly** for 100% client-side browser viewing.
 
----
+**[Try the live browser viewer (zero uploads, WebAssembly) →](https://sv-stark.github.io/pageblood/)**
 
-## Highlights
+<table>
+<tr>
+<td width="33%" valign="top">
+<b>Zero-FFI Pure Blood</b><br>
+Memory-safe core with zero C/C++ dependencies, pure-Blood MD5/SHA-256/384/512/AES/RC4, PNG encoder, and incremental writer.<br>
+<a href="#capabilities">Capabilities</a>
+</td>
+<td width="33%" valign="top">
+<b>1.90 MB GUI · ~512 KB WASM</b><br>
+Bounded-memory RGBA8 tile rendering with an LRU cache. 2.7× less RAM than SumatraPDF and 2.4× faster launch than Acrobat.<br>
+<a href="#performance">Performance</a>
+</td>
+<td width="33%" valign="top">
+<b>Battle-Tested Corpora</b><br>
+100% on PyMuPDF (198/198), 99.5% on valid pdf.js (1,110/1,116), and 0 crashes across 496 malformed adversarial PDFs.<br>
+<a href="#corpus-results">Corpus results</a>
+</td>
+</tr>
+</table>
 
-- **Battle-Tested Compatibility:** **`198 / 198` (`100%`)** on `pymupdf/PyMuPDF`'s test corpus (`0` errors, `0` timeouts, `0` crashes) and **`1,110 / 1,116` (`99.5%`)** valid unencrypted PDFs in the `mozilla/pdf.js` test corpus (`0` crashes, median `~73 ms`).
-- **Pure Blood & Zero FFI:** Memory-safe core library with no C/C++ dependencies or JavaScript engine surface.
-- **Native & WebAssembly:** Runs on desktop/CLI and compiles to **~512 KB WASM** (`wasm32-unknown-unknown`) for zero-upload browser viewing via an off-main-thread Web Worker.
-- **Bounded-Memory Tile Rendering:** Direct RGB8 and RGBA8 tile/band rendering with a byte-budgeted `PdfSession` cache.
-- **Digital & Scanned PDFs:** Embedded TrueType outlines, ASCII vector stroke fallback for unembedded Standard-14/Type 1/CFF fonts, baseline JPEG (fast table-driven IDCT), and packed 1-bit CCITT Group 3/4 fast path.
-- **Browser Text Selection:** CTM-aware text spans, character-level bounding boxes, search, hit-testing, and top-down JSON export for selectable HTML text overlays.
-
----
-
-## Capabilities
-
-| Subsystem | Supported Features |
-| :--- | :--- |
-| **Syntax & Recovery** | Lexer & recursive object parser; classic `xref` tables, `/Type /XRef` streams, `/Prev` chains, `/ObjStm` object streams; `repair_xref` fallback for broken `startxref`; lazy page-tree traversal and inherited page attributes (`/Resources`, `/MediaBox`, `/CropBox`, `/Rotate`); **ISO 32000-1 §7.5.6 incremental PDF writer (`writer.blood`)**. |
-| **Stream Filters** | `FlateDecode` (raw-deflate fallback + PNG predictors), `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, `LZWDecode` (`/EarlyChange`). |
-| **Color Spaces** | `DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `Indexed` palette expansion, `tint_transform_linear`, plus `CalGray`, `CalRGB`, `Lab`, `ICCBased`, `Separation`, and `DeviceN` handling. |
-| **Images** | Raw/Flate/ASCIIHex images, `CCITTFaxDecode` (Group 4 / T.6, Group 3 1D, `decode_ccitt_g3_2d`), baseline `DCTDecode` (JPEG 4:2:0 / 4:2:2 / 4:4:4 with table-driven `idct_8x8` + DC fast path), `is_progressive_jpeg` detector, Image XObject **`/SMask` soft-mask compositing** (incl. `JPXDecode` `/SMask` dispatch), 1-bit `/ImageMask`, bilinear sampling. Includes `JBIG2Decode` (segment parser, MMR bridge, stateful MQ decoder, arithmetic generic/symbol-dict/refinement regions) and `JPXDecode` (JP2/J2K codestream parser, Tier-2 tag trees, EBCOT Tier-1 bitplane decoder, RCT/ICT, 2D 5-3 & 9-7 inverse DWT). |
-| **Fonts & Text** | Embedded TrueType (`FontFile2`, `CIDFontType2`, `Identity-H`, indirect `/DescendantFonts`, `cmap` Format 4 & 12, non-identity `/CIDToGIDMap`, real PDF `/Widths` & `/W` metrics); **TrueType bytecode hinting VM (`tt_hint.blood`)**; **CFF (`FontFile3`) Type 2 charstring rendering**; **Type 1 (`FontFile`) eexec decryptor & charstring decoder (`type1.blood`)**; `WinAnsiEncoding` & `MacRomanEncoding`; ASCII vector stroke fallback (`stroke_font.blood`); **CTL bidi/Arabic shaping/Indic matra reordering (`shaping.blood`)**; `/ToUnicode` CMap extraction, CTM-aware `TextSpan` & `TextChar` bounding boxes, `search_page_text`, `hit_test_text_spans`, JSON exports (text spans, outlines, links). |
-| **Graphics & Compositing** | `q`/`Q`/`cm`/`gs` graphics state stack (`ca`/`CA` alpha, `/BM` blend mode, `/SMask` ref); all 16 PDF blend modes + `blend_group_composite` (Form `/Group << /S /Transparency >>` offscreen compositing); **linear-space (gamma 2.0) AA blending**; Form XObjects (`/Matrix` + `/BBox` clip); annotation `/AP` normal appearance rendering (`/Rect`/`/BBox` scaling, `/AS` state); Type 2 axial, Type 3 radial, & Type 4 Gouraud mesh stream decoder (`mesh_shading.blood`); `TilingPatternInfo` parser; dashed strokes (`d`), projecting square line caps (`J = 2`), **round/bevel line joins (`j = 1/2`)**, `ClipMask` 8-bit coverage masks, **unified single-pass analytic 256-level AA** (non-zero & even-odd `f*`), and `display_list.blood` IR with early bbox culling. |
-| **Encryption** | Pure-Blood MD5 (wrapping 32-bit add), **SHA-256 (FIPS 180-4)**, RC4 (40/128-bit), FIPS-197 AES-128/256 CBC decryption (PKCS#7 unpadding), Rev 2/3/4 key derivation, **V5/R5/R6 SHA-256 & Algorithm 2.B key derivation** wired into `parse_security_handler`, and **password-aware stream decryption** (`PdfDoc.password`). |
-| **Output & Web Viewer** | Direct RGB8/RGBA8 pixmaps, pure-Blood CRC32 + zlib PNG encoder (`encode_png_rgb`), and **`~512 KB` WebAssembly viewer (`docs/index.html` + `docs/worker.js`)** running in a Web Worker with continuous lazy multi-page scroll (`IntersectionObserver`), interactive password modal + password-aware rendering (`*_pw`), TOC sidebar, clickable links, in-page search highlighting, selectable text layer, Fit-Width, Rotate, Print, Save, and GitHub shortcut. |
+<p align="center">
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="#corpus-results">Corpora</a> ·
+  <a href="#capabilities">Capabilities</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#security-and-privacy">Privacy</a> ·
+  <a href="#development">Development</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="#contributing">Contributing</a> ·
+  <a href="#license">License</a>
+</p>
 
 ---
 
 ## Quick Start
+
+### Requirements
+
+- [Blood compiler](https://github.com/anomalyco/blood) `0.0.23` or newer
 
 ### 1. Add as a dependency
 
@@ -52,7 +67,7 @@ Package {
     deps: [
         Dep {
             name: "pageblood"
-            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.9.0" }
+            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.13.3" }
         }
     ]
 }
@@ -105,49 +120,7 @@ Serve `docs/` with any static HTTP server (or push to `main` to deploy via `.git
 
 ---
 
-## Architecture
-
-| File | Responsibility |
-| :--- | :--- |
-| `syntax.blood` | Lexer, object parser, xref/xref-stream/`/ObjStm`, filter chains, `repair_xref`, page tree |
-| `content.blood` | PDF content-stream operator tokenizer & parser |
-| `colorspace.blood` | Color space parsing, evaluation, and `Indexed` palette expansion |
-| `decode_img.blood` | CCITT G4/G3 1D, baseline JPEG (`idct_8x8`), and raw image unpacking |
-| `jbig2_jpx.blood` | JBIG2 segment parser + MMR bridge, MQ arithmetic decoder, JPX header & 5-3 inverse DWT |
-| `ttf.blood` | Embedded TrueType outline parser, `cmap` Format 4/12, `hmtx`, Standard-14 width approximation |
-| `cff.blood` | CFF INDEX parser & Type 2 charstring interpreter |
-| `type1.blood` | Type 1 eexec & charstring decryptor + outline decoder |
-| `encoding.blood` | `WinAnsiEncoding` & `MacRomanEncoding` tables and Standard-14 fallback helpers |
-| `stroke_font.blood` | Pure-Blood ASCII vector stroke glyph fallback for unembedded fonts |
-| `blend.blood` | All 16 PDF blend mode equations (ISO 32000-1 §11.3.5) |
-| `shading.blood` | Type 0/2/3 interpolation functions and Type 2 axial / Type 3 radial shadings |
-| `mesh_shading.blood` | Gouraud triangle rasterizer, Type 4 mesh stream decoder, and tiling pattern parser |
-| `display_list.blood` | Display-list IR, early bbox culling replay, and fast horizontal span blitter |
-| `crypto.blood` | MD5, SHA-256, RC4, AES-128/256 CBC, Standard Security Handler key derivation & decryption |
-| `writer.blood` | ISO 32000-1 §7.5.6 incremental PDF update writer |
-| `raster.blood` | Graphics state, unified analytic AA rasterizer, `ClipMask`, caps, `/SMask`, `/AP` annotations, `PdfSession` |
-| `text.blood` | `/ToUnicode` CMaps, CTM-aware spans/chars, real `/Widths` & `/W`, search, hit-testing, JSON export, outlines, links |
-| `png.blood` | Pure-Blood CRC32 + zlib RGB PNG encoder |
-| `web/` | Thin `@export` WASM wrapper (keeps core `pageblood` package 100% zero-FFI) |
-| `docs/index.html` | Static GitHub Pages browser viewer (TOC, links, search, selectable text layer, GitHub link) |
-| `scripts/diff_mupdf.py` | Differential pixel-accuracy regression script against MuPDF |
-
----
-
-## Development & Testing
-
-Requires **Blood `0.0.23`+**.
-
-```sh
-blood check
-blood test --show-output
-```
-
-The test suite covers stream filters, XRef repair, color spaces, standard encodings, blend modes, MD5/RC4 cryptography, CFF Type 2 charstrings, JPX/MQ/IDWT primitives, vector stroke glyphs, dashed strokes, polygon clipping, `/SMask` compositing, RTL/Indic script detection, text spans/chars/JSON/search/hit-testing, RGBA8 tile caching, and end-to-end digital and scanned PDF rendering.
-
----
-
-## Performance Comparison
+## Performance
 
 Desktop GUI launch and memory benchmark on Windows opening a 15-page, `0.43 MB` PDF (1 cold run + 3 warm runs per viewer, polling for `MainWindowHandle != 0` every `15 ms`, settled RAM summed across child processes after `1.0–1.2 s`):
 
@@ -165,7 +138,94 @@ Desktop GUI launch and memory benchmark on Windows opening a 15-page, `0.43 MB` 
 
 ---
 
-## Roadmap & Known Limitations
+## Corpus Results
+
+Tested offline with `scripts/run_corpus.py` (`72 DPI`, `8 s` per-PDF timeout):
+
+| Corpus | PDFs | Result | Crashes | Median Time |
+| :--- | ---: | :--- | ---: | ---: |
+| [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) `tests/resources` | `198` | **`198 / 198` (`100.0%`)** pass | **`0`** | `87.9 ms` |
+| [`mozilla/pdf.js`](https://github.com/mozilla/pdf.js) `test/pdfs` | `1,134` | **`1,110 / 1,116` (`99.5%`)** valid unencrypted pass | **`0`** | `72.9 ms` |
+| [`Xero-Team/zpdf`](https://github.com/Xero-Team/zpdf) `tests/corpus` | `9` | **`9 / 9` (`100.0%`)** pass | **`0`** | `54.6 ms` |
+| [`Xero-Team/zpdf`](https://github.com/Xero-Team/zpdf) `tests/failed` (adversarial) | `496` | `112` pass · `383` graceful `PdfError` · `1` timeout | **`0`** | `79.5 ms` |
+
+---
+
+## Capabilities
+
+| Subsystem | Supported Features |
+| :--- | :--- |
+| **Syntax & Recovery** | Lexer & recursive object parser; classic `xref` tables, `/Type /XRef` streams, `/Prev` chains, `/ObjStm` object streams (with self-ref & depth guards); `repair_xref` fallback for broken `startxref`; lazy page-tree traversal and inherited page attributes (`/Resources`, `/MediaBox`, `/CropBox`, `/Rotate`); **ISO 32000-1 §7.5.6 incremental PDF writer (`writer.blood`)**. |
+| **Stream Filters** | `FlateDecode` (raw-deflate fallback + PNG predictors), `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, `LZWDecode` (`/EarlyChange`). |
+| **Color Spaces** | `DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `Indexed` palette expansion, `tint_transform_linear`, plus `CalGray`, `CalRGB`, `Lab`, `ICCBased`, `Separation`, and `DeviceN` handling. |
+| **Images** | Raw/Flate/ASCIIHex images, `CCITTFaxDecode` (Group 4 / T.6, Group 3 1D, `decode_ccitt_g3_2d`), baseline `DCTDecode` (JPEG 4:2:0 / 4:2:2 / 4:4:4 with table-driven `idct_8x8` + DC fast path), `is_progressive_jpeg` detector, Image XObject **`/SMask` soft-mask compositing** (incl. `JPXDecode` `/SMask` dispatch), 1-bit `/ImageMask`, bilinear sampling. Includes `JBIG2Decode` (segment parser, MMR bridge, stateful MQ decoder, arithmetic generic/symbol-dict/refinement regions) and `JPXDecode` (JP2/J2K codestream parser, Tier-2 tag trees, EBCOT Tier-1 bitplane decoder, RCT/ICT, 2D 5-3 & 9-7 inverse DWT). |
+| **Fonts & Text** | Embedded TrueType (`FontFile2`, `CIDFontType2`, `Identity-H`, indirect `/DescendantFonts`, `cmap` Format 4 & 12, non-identity `/CIDToGIDMap`, real PDF `/Widths` & `/W` metrics); **TrueType bytecode hinting VM (`tt_hint.blood`)**; **CFF (`FontFile3`) Type 2 charstring rendering**; **Type 1 (`FontFile`) eexec decryptor & charstring decoder (`type1.blood`)**; `WinAnsiEncoding` & `MacRomanEncoding`; ASCII vector stroke fallback (`stroke_font.blood`); **CTL bidi/Arabic shaping/Indic matra reordering (`shaping.blood`)**; `/ToUnicode` CMap extraction, CTM-aware `TextSpan` & `TextChar` bounding boxes, `search_page_text`, `hit_test_text_spans`, JSON exports (text spans, outlines, links). |
+| **Graphics & Compositing** | `q`/`Q`/`cm`/`gs` graphics state stack (`ca`/`CA` alpha, `/BM` blend mode, `/SMask` ref); all 16 PDF blend modes + `blend_group_composite` (Form `/Group << /S /Transparency >>` offscreen compositing); **linear-space (gamma 2.0) AA blending**; Form XObjects (`/Matrix` + `/BBox` clip); annotation `/AP` normal appearance rendering (`/Rect`/`/BBox` scaling, `/AS` state); Type 2 axial, Type 3 radial, & Type 4 Gouraud mesh stream decoder (`mesh_shading.blood`); `TilingPatternInfo` parser; dashed strokes (`d`), projecting square line caps (`J = 2`), **round/bevel line joins (`j = 1/2`)**, `ClipMask` 8-bit coverage masks, **unified single-pass analytic 256-level AA** (non-zero & even-odd `f*`), and `display_list.blood` IR with early bbox culling. |
+| **Encryption** | Pure-Blood MD5, **SHA-256 / SHA-384 / SHA-512 (FIPS 180-4)**, RC4 (40/128-bit), FIPS-197 AES-128/256 CBC decryption & AES-128-CBC encrypt, Rev 2/3/4 key derivation, **ISO 32000-2 Algorithm 2.B (V5/R5/R6)** wired into `parse_security_handler`, and **password-aware stream decryption** (`PdfDoc.password`). |
+| **Output & Web Viewer** | Direct RGB8/RGBA8 pixmaps, pure-Blood CRC32 + zlib PNG encoder (`encode_png_rgb`), and **`~512 KB` WebAssembly viewer (`docs/index.html` + `docs/worker.js`)** running in a Web Worker with continuous lazy multi-page scroll (`IntersectionObserver`), interactive password modal + password-aware rendering (`*_pw`), TOC sidebar, clickable links, in-page search highlighting, selectable text layer, Fit-Width, Rotate, Print, Save, and GitHub shortcut. |
+
+---
+
+## Architecture
+
+<details>
+<summary><b>Module layout (22 files)</b></summary>
+
+<br>
+
+| File | Responsibility |
+| :--- | :--- |
+| `syntax.blood` | Lexer, object parser, xref/xref-stream/`/ObjStm`, filter chains, `repair_xref`, page tree |
+| `content.blood` | PDF content-stream operator tokenizer & parser |
+| `colorspace.blood` | Color space parsing, evaluation, and `Indexed` palette expansion |
+| `decode_img.blood` | CCITT G4/G3 1D, baseline JPEG (`idct_8x8`), and raw image unpacking |
+| `jbig2_jpx.blood` | JBIG2 segment parser + MMR bridge, MQ arithmetic decoder, JPX header & 5-3/9-7 inverse DWT |
+| `ttf.blood` | Embedded TrueType outline parser, `cmap` Format 4/12, `hmtx`, Standard-14 width approximation |
+| `tt_hint.blood` | TrueType bytecode hinting VM |
+| `cff.blood` | CFF INDEX parser & Type 2 charstring interpreter |
+| `type1.blood` | Type 1 eexec & charstring decryptor + outline decoder |
+| `encoding.blood` | `WinAnsiEncoding` & `MacRomanEncoding` tables and Standard-14 fallback helpers |
+| `stroke_font.blood` | Pure-Blood ASCII vector stroke glyph fallback for unembedded fonts |
+| `shaping.blood` | CTL bidi, Arabic shaping, and Indic matra reordering |
+| `blend.blood` | All 16 PDF blend mode equations (ISO 32000-1 §11.3.5) |
+| `shading.blood` | Type 0/2/3 interpolation functions and Type 2 axial / Type 3 radial shadings |
+| `mesh_shading.blood` | Gouraud triangle rasterizer, Type 4/5 mesh stream decoder, and tiling pattern parser |
+| `display_list.blood` | Display-list IR, early bbox culling replay, and fast horizontal span blitter |
+| `crypto.blood` | MD5, SHA-256/384/512, RC4, AES-128/256 CBC, Standard Security Handler & Algorithm 2.B |
+| `writer.blood` | ISO 32000-1 §7.5.6 incremental PDF update writer |
+| `toolkit.blood` | PDF helpers (downsampling, redaction ops, form field dedup, basic PDF/A validation) |
+| `raster.blood` | Graphics state, unified analytic AA rasterizer, `ClipMask`, `/SMask`, `/AP` annotations, `PdfSession` |
+| `text.blood` | `/ToUnicode` CMaps, CTM-aware spans/chars, real `/Widths` & `/W`, search, hit-testing, JSON export, outlines, links |
+| `png.blood` | Pure-Blood CRC32 + zlib RGB PNG encoder |
+| `web/` | Thin `@export` WASM wrapper (keeps core `pageblood` package 100% zero-FFI) |
+| `docs/index.html` | Static GitHub Pages browser viewer (Web Worker, continuous scroll, password modal, search, text layer) |
+| `scripts/` | Offline corpus runner (`run_corpus.py`) and MuPDF differential check (`diff_mupdf.py`) |
+
+</details>
+
+---
+
+## Security and Privacy
+
+- **Zero C/FFI attack surface:** The core library executes entirely in memory-safe pure Blood with bounds-checked xref tables, `/ObjStm` cycle/depth guards, and clamped render dimensions.
+- **100% local processing:** The WebAssembly viewer runs strictly in your browser — PDFs are never uploaded, there is no backend, no account, and no telemetry.
+
+---
+
+## Development
+
+Requires **Blood `0.0.23`+**.
+
+```sh
+blood check
+blood test --show-output
+```
+
+The test suite (`71` tests) covers stream filters, XRef repair, color spaces, standard encodings, blend modes, MD5/SHA/AES/RC4 cryptography, CFF Type 2 charstrings, JPX/MQ/IDWT primitives, vector stroke glyphs, dashed strokes, polygon clipping, `/SMask` compositing, RTL/Indic script detection, text spans/chars/JSON/search/hit-testing, RGBA8 tile caching, and end-to-end digital and scanned PDF rendering.
+
+---
+
+## Roadmap
 
 - **Fonts & Hinting:** Full `ToUnicode` → `shape_codepoints_ctl` glyph rendering for Indic/Arabic, full `glyf`/`fpgm`/`prep` TrueType bytecode extraction, Standard-14 AFM width tables, and CFF/Type 1 subroutines (`callsubr`/`callgsubr`).
 - **Advanced Codecs:** Progressive JPEG (`SOF2`) multi-scan decoding, full CCITT G3 2D reference tables, and full multi-tile/packet-header EBCOT Tier-2 JPEG 2000 & JBIG2 text/halftone regions.
@@ -191,4 +251,4 @@ By submitting a pull request, you agree that your contribution will be licensed 
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE) — Copyright (c) 2026 SV-stark.
+MIT © [SV-stark](https://github.com/SV-stark). See [LICENSE](LICENSE) for details.
