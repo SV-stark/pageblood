@@ -14,16 +14,29 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+env:
+  BLOOD_VERSION: "0.0.23"
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install latest Blood toolchain
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/main/tools/install/install.sh | bash
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          curl -fsSL "$url" -o /tmp/blood.tar.gz
+          mkdir -p /tmp/blood
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+          blood_bin="$(find /tmp/blood -name blood -type f | head -n 1)"
+          if [ -z "$blood_bin" ]; then
+            echo "blood binary not found" >&2
+            exit 1
+          fi
+          chmod +x "$blood_bin"
+          echo "$(dirname "$blood_bin")" >> "$GITHUB_PATH"
+          "$blood_bin" --version
 
       - name: Build pageblood.wasm
         working-directory: web
