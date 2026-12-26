@@ -1,0 +1,162 @@
+namespace pageblood
+
+// Pure-Blood Adobe Type 1 (FontFile) eexec decryptor and Type 1 charstring decoder.
+// Implements ISO 32000-1 / Adobe Type 1 Font Format decryption (r = 55665 for eexec,
+// r = 4330 for charstrings) and core Type 1 path operators.
+
+pub fn type1_decrypt(cipher: [u8], init_r: u32, skip_bytes: u64) -> Vec<u8> {
+    let r: u32 = init_r
+    let c1: u32 = 52845
+    let c2: u32 = 22719
+    let out: Vec<u8> = Vec.with_capacity<u8>(cipher.len())
+    let i: u64 = 0
+    while i < cipher.len() {
+        let b = cipher[i].to_u32()
+        let plain = (b ^ (r >> 8)) & 0xFF
+        r = ((b + r) * c1 + c2) & 0xFFFF
+        if i >= skip_bytes {
+            out.push(plain.to_u8())
+        }
+        i = i + 1
+    }
+    out
+}
+
+pub fn type1_decrypt_eexec(cipher: [u8]) -> Vec<u8> {
+    type1_decrypt(cipher, 55665, 4)
+}
+
+pub fn type1_decrypt_charstring(cipher: [u8], len_iv: u64) -> Vec<u8> {
+    type1_decrypt(cipher, 4330, len_iv)
+}
+
+// Decode a decrypted Type 1 charstring into unit-em polyline segments (scale 1/1000).
+// Returns (segments, advance_width_em).
+pub fn decode_type1_charstring(cs: [u8]) -> (Vec<(f64, f64, f64, f64)>, f64) {
+    let segs: Vec<(f64, f64, f64, f64)> = []
+    let stack: Vec<f64> = []
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    let adv: f64 = 0.5
+    let have_path = false
+    let scale: f64 = 0.001
+    let p: u64 = 0
+    let n = cs.len()
+    while p < n {
+        let b0 = cs[p].to_u64()
+        p = p + 1
+        if b0 >= 32 && b0 <= 246 {
+            stack.push((b0.to_i64() - 139).to_f64())
+        } else if b0 >= 247 && b0 <= 250 {
+            if p >= n { break }
+            let b1 = cs[p].to_u64()
+            p = p + 1
+            stack.push((((b0 - 247) * 256 + b1).to_i64() + 108).to_f64())
+        } else if b0 >= 251 && b0 <= 254 {
+            if p >= n { break }
+            let b1 = cs[p].to_u64()
+            p = p + 1
+            stack.push((-((b0 - 251) * 256 + b1).to_i64() - 108).to_f64())
+        } else if b0 == 255 {
+            if p + 3 >= n { break }
+            let raw = (cs[p].to_u64() << 24) | (cs[p + 1].to_u64() << 16) | (cs[p + 2].to_u64() << 8) | cs[p + 3].to_u64()
+            p = p + 4
+            let val = if raw >= 0x8000_0000 { raw.to_i64() - 0x1_0000_0000 } else { raw.to_i64() }
+            stack.push(val.to_f64())
+        } else if b0 == 13 {
+            // hsbw: sbx wx
+            if stack.len() >= 2 {
+                x = stack[0]
+                adv = stack[1] * scale
+            }
+            stack.clear()
+        } else if b0 == 21 {
+            // rmoveto
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+            }
+            if stack.len() >= 2 {
+                x = x + stack[0]
+                y = y + stack[1]
+                sx = x; sy = y; have_path = true
+            }
+            stack.clear()
+        } else if b0 == 22 {
+            // hmoveto
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+            }
+            if stack.len() >= 1 {
+                x = x + stack[0]
+                sx = x; sy = y; have_path = true
+            }
+            stack.clear()
+        } else if b0 == 4 {
+            // vmoveto
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+            }
+            if stack.len() >= 1 {
+                y = y + stack[0]
+                sx = x; sy = y; have_path = true
+            }
+            stack.clear()
+        } else if b0 == 5 {
+            // rlineto
+            if stack.len() >= 2 {
+                let nx = x + stack[0]
+                let ny = y + stack[1]
+                segs.push((x * scale, y * scale, nx * scale, ny * scale))
+                x = nx; y = ny
+            }
+            stack.clear()
+        } else if b0 == 6 {
+            // hlineto
+            if stack.len() >= 1 {
+                let nx = x + stack[0]
+                segs.push((x * scale, y * scale, nx * scale, y * scale))
+                x = nx
+            }
+            stack.clear()
+        } else if b0 == 7 {
+            // vlineto
+            if stack.len() >= 1 {
+                let ny = y + stack[0]
+                segs.push((x * scale, y * scale, x * scale, ny * scale))
+                y = ny
+            }
+            stack.clear()
+        } else if b0 == 8 {
+            // rrcurveto
+            if stack.len() >= 6 {
+                let x1 = x + stack[0]; let y1 = y + stack[1]
+                let x2 = x1 + stack[2]; let y2 = y1 + stack[3]
+                let x3 = x2 + stack[4]; let y3 = y2 + stack[5]
+                cff_push_cubic(mut segs, x * scale, y * scale, x1 * scale, y1 * scale, x2 * scale, y2 * scale, x3 * scale, y3 * scale)
+                x = x3; y = y3
+            }
+            stack.clear()
+        } else if b0 == 9 {
+            // closepath
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+                x = sx; y = sy
+            }
+            stack.clear()
+        } else if b0 == 14 {
+            // endchar
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+            }
+            break
+        } else if b0 == 12 {
+            if p < n { p = p + 1 }
+            stack.clear()
+        } else {
+            stack.clear()
+        }
+    }
+    (segs, adv)
+}

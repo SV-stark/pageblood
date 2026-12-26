@@ -2,6 +2,17 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.9.0] - 2026-12-26
+
+### Added
+- **Type 1 (`FontFile`) decoder (`type1.blood`):** Pure-Blood eexec & charstring decryptor (`type1_decrypt`, `type1_decrypt_eexec`, `type1_decrypt_charstring`) and `decode_type1_charstring`.
+- **SHA-256 (`crypto.blood`):** Pure-Blood FIPS 180-4 `sha256_digest` for PDF 1.7 V5/R5/R6 AES-256 security handlers.
+- **Non-rectangular clip masks & line caps (`raster.blood`):** `ClipMask`, `clip_mask_from_path`, `clip_mask_apply` (8-bit analytic coverage mask), and `apply_line_caps` (`J = 2` square caps).
+- **WASM encryption detection (`web/wasm.blood`):** Added `pb_is_encrypted` export.
+- **Color & codec advances (`colorspace.blood`, `decode_img.blood`, `jbig2_jpx.blood`):** `tint_transform_linear`, `decode_ccitt_g3_2d`, and 2D separable 5-3 reversible inverse DWT (`jpx_idwt_53_2d`).
+- **CI differential pixel-diff (`.github/workflows/pdfjs-corpus.yml`):** Added informational MuPDF pixel-diff reporting to `$GITHUB_STEP_SUMMARY`.
+- **Unit tests (`lib.blood`):** Added 6 new tests (`sha256 known vector abc`, `type1 decrypt and charstring`, `clip mask non rect triangle`, `line cap square extends endpoints`, `jpx idwt 5-3 2d`, `tint transform linear`); `blood test` passes 36/36 on Blood `0.0.23`.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

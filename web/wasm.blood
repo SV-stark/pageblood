@@ -13,6 +13,21 @@ pub fn pb_page_count(pdf_bytes: [u8]) -> i32 {
     r
 }
 
+@export("pb_is_encrypted")
+pub fn pb_is_encrypted(pdf_bytes: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    let r: i32 = try {
+        let (_, sh_opt) = pageblood.load_pdf_with_password(move raw, "")?
+        match sh_opt {
+            Option.Some(_) => 1,
+            Option.None => 0,
+        }
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+    r
+}
+
 @export("pb_text_spans_json")
 pub fn pb_text_spans_json(pdf_bytes: [u8], page_index: u32, mut out_buf: [u8]) -> i32 {
     let raw = pdf_bytes.to_vec()

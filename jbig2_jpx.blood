@@ -274,3 +274,30 @@ pub fn jpx_idwt_53_1d(mut s: Vec<i64>) {
     i = 0
     while i < n { s[i] = out[i]; i = i + 1 }
 }
+
+// 2D separable 5-3 reversible inverse discrete wavelet transform (JPEG 2000).
+pub fn jpx_idwt_53_2d(mut data: Vec<i64>, width: u64, height: u64) {
+    if width < 2 || height < 2 || data.len() < width * height { return () }
+    // Rows
+    let y: u64 = 0
+    while y < height {
+        let row: Vec<i64> = Vec.with_capacity<i64>(width)
+        let x: u64 = 0
+        while x < width { row.push(data[y * width + x]); x = x + 1 }
+        jpx_idwt_53_1d(mut row)
+        x = 0
+        while x < width { data[y * width + x] = row[x]; x = x + 1 }
+        y = y + 1
+    }
+    // Columns
+    let x: u64 = 0
+    while x < width {
+        let col: Vec<i64> = Vec.with_capacity<i64>(height)
+        let ry: u64 = 0
+        while ry < height { col.push(data[ry * width + x]); ry = ry + 1 }
+        jpx_idwt_53_1d(mut col)
+        ry = 0
+        while ry < height { data[ry * width + x] = col[ry]; ry = ry + 1 }
+        x = x + 1
+    }
+}

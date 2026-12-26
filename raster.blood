@@ -695,6 +695,79 @@ pub fn apply_smask_alpha(mut dst: Pixmap, src: Pixmap, mask: Pixmap, use_luminos
     }
 }
 
+// 8-bit analytic coverage mask for non-rectangular W/W* clipping paths.
+pub struct ClipMask {
+    pub width: u64,
+    pub height: u64,
+    pub alpha: Vec<u8>,
+}
+
+pub fn clip_mask_from_path(segs: [Seg], width: u64, height: u64, even_odd: bool) -> ClipMask {
+    let pm = pixmap_white(width, height)
+    let black = Color { r: 0.0, g: 0.0, b: 0.0 }
+    let full_clip = ClipRect { x0: 0.0, y0: 0.0, x1: width.to_f64(), y1: height.to_f64() }
+    fill_segments_aa(mut pm, segs, black, 1.0, even_odd, full_clip)
+    let n = width * height
+    let alpha: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        // White (255) = outside (0), black (0) = inside (255)
+        alpha.push(255 - pm.rgb[i * 3])
+        i = i + 1
+    }
+    ClipMask { width: width, height: height, alpha: alpha }
+}
+
+pub fn clip_mask_apply(mut dst: Pixmap, src: Pixmap, mask: ClipMask) {
+    let w = if dst.width < src.width { dst.width } else { src.width }
+    let h = if dst.height < src.height { dst.height } else { src.height }
+    if mask.width < w { w = mask.width }
+    if mask.height < h { h = mask.height }
+    let dch = dst.channels
+    let sch = src.channels
+    let y: u64 = 0
+    while y < h {
+        let x: u64 = 0
+        while x < w {
+            let ma = mask.alpha[y * mask.width + x].to_u64()
+            if ma > 0 {
+                let inv = 255 - ma
+                let dp = (y * dst.width + x) * dch
+                let sp = (y * src.width + x) * sch
+                dst.rgb[dp] = ((src.rgb[sp].to_u64() * ma + dst.rgb[dp].to_u64() * inv + 127) / 255).to_u8()
+                dst.rgb[dp + 1] = ((src.rgb[sp + 1].to_u64() * ma + dst.rgb[dp + 1].to_u64() * inv + 127) / 255).to_u8()
+                dst.rgb[dp + 2] = ((src.rgb[sp + 2].to_u64() * ma + dst.rgb[dp + 2].to_u64() * inv + 127) / 255).to_u8()
+                if dch == 4 { dst.rgb[dp + 3] = 255 }
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// Apply PDF line cap geometry (J=0 butt, J=1 round, J=2 projecting square).
+pub fn apply_line_caps(segs: [Seg], width_px: f64, line_cap: i64) -> Vec<Seg> {
+    if line_cap != 2 || segs.len() == 0 { return segs.to_vec() }
+    let hw = if width_px < 0.5 { 0.25 } else { width_px * 0.5 }
+    let out: Vec<Seg> = Vec.with_capacity<Seg>(segs.len())
+    let i: u64 = 0
+    while i < segs.len() {
+        let s = segs[i]
+        let dx = s.x1 - s.x0
+        let dy = s.y1 - s.y0
+        let len = approx_sqrt(dx * dx + dy * dy)
+        if len > 0.0001 {
+            let ux = dx / len * hw
+            let uy = dy / len * hw
+            out.push(Seg { x0: s.x0 - ux, y0: s.y0 - uy, x1: s.x1 + ux, y1: s.y1 + uy })
+        } else {
+            out.push(s)
+        }
+        i = i + 1
+    }
+    out
+}
+
 fn stroke_segments_aa(mut pm: Pixmap, segs: [Seg], width_px: f64, col: Color, alpha: f64, clip: ClipRect) {
     if segs.len() == 0 || alpha <= 0.0 { return () }
     let hw = if width_px < 0.5 { 0.25 } else { width_px * 0.5 }

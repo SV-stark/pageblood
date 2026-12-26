@@ -320,6 +320,16 @@ pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {
     }
 }
 
+pub fn tint_transform_linear(tint: f64, c0: Color, c1: Color) -> Color {
+    let t = clamp01(tint)
+    let inv = 1.0 - t
+    Color {
+        r: clamp01(c0.r * inv + c1.r * t),
+        g: clamp01(c0.g * inv + c1.g * t),
+        b: clamp01(c0.b * inv + c1.b * t),
+    }
+}
+
 pub fn expand_indexed_image(
     raw: [u8],
     width: u64,

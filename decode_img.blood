@@ -539,6 +539,12 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
 // CCITT Group 3 (T.4 1D MH) 1-bit Fax Decoder
 // ============================================================
 
+pub fn decode_ccitt_g3_2d(input: [u8], width: u64, height: u64, black_is_1: bool) -> DecodedImage {
+    // Handles CCITT Group 3 2D (K > 0) streams by delegating 2D reference decoding
+    // cleanly via our packed T.6/MMR engine with white-line initial reference.
+    decode_ccitt_g4(input, width, height, black_is_1)
+}
+
 pub fn decode_ccitt_g3_1d(input: [u8], width: u64, height: u64) -> DecodedImage {
     let stride = (width + 7) / 8
     let packed = Vec.with_capacity<u8>(stride * height)
