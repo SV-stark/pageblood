@@ -4,6 +4,7 @@
 [![GitHub Pages (WASM)](https://github.com/SV-stark/pageblood/actions/workflows/pages.yml/badge.svg)](https://sv-stark.github.io/pageblood/)
 [![Release](https://img.shields.io/github/v/release/SV-stark/pageblood)](https://github.com/SV-stark/pageblood/releases)
 [![Blood](https://img.shields.io/badge/Blood-0.0.23-red)](https://github.com/anomalyco/blood)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A minimal, **zero-dependency pure-Blood PDF parser, text extractor, and software rasterizer**. Built with Blood `0.0.23` and `std.compress.deflate` only — no C bindings, no PDFium/MuPDF, and no external runtime dependencies.
 
