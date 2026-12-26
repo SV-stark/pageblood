@@ -750,3 +750,17 @@ test "progressive jpeg detector" {
     assert is_progressive_jpeg([0xFF, 0xD8, 0xFF, 0xC2, 0x00, 0x11])
     assert !is_progressive_jpeg([0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11])
 }
+
+test "pdf v5 sha256 key derivation" {
+    let k = derive_pdf_v5_file_key([97, 98, 99], [1, 2, 3, 4, 5, 6, 7, 8])
+    assert k.len() == 32
+}
+
+test "asset cache bounded eviction" {
+    let cache = asset_cache_new(10)
+    asset_cache_put(mut cache, 1, [1, 2, 3, 4, 5, 6])
+    asset_cache_put(mut cache, 2, [7, 8, 9, 10, 11, 12])
+    assert cache.used_bytes <= 10
+    assert asset_cache_get(mut cache, 1).is_none()
+    assert asset_cache_get(mut cache, 2).is_some()
+}

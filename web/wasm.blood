@@ -62,6 +62,25 @@ pub fn pb_is_encrypted(pdf_bytes: [u8]) -> i32 {
     r
 }
 
+@export("pb_unlock_check")
+pub fn pb_unlock_check(pdf_bytes: [u8], pw_bytes: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    let pw = std.text.from_utf8_lossy(pw_bytes)
+    let r: i32 = try {
+        let (doc, sh_opt) = pageblood.load_pdf_with_password(move raw, pw)?
+        match sh_opt {
+            Option.None => 1,
+            Option.Some(_) => {
+                let pages = pageblood.get_page_refs(doc)?
+                pages.len().to_i32()
+            },
+        }
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+    r
+}
+
 @export("pb_text_spans_json")
 pub fn pb_text_spans_json(pdf_bytes: [u8], page_index: u32, mut out_buf: [u8]) -> i32 {
     let raw = pdf_bytes.to_vec()
@@ -98,6 +117,85 @@ pub fn pb_render_page_into(pdf_bytes: [u8], page_index: u32, dpi: f64, mut out_r
         if out_rgba.len() < n {
             return -(n.to_i32())
         }
+        let i: u64 = 0
+        while i < n {
+            out_rgba[i] = pm.rgb[i]
+            i = i + 1
+        }
+        n.to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+    r
+}
+
+@export("pb_outlines_json_pw")
+pub fn pb_outlines_json_pw(pdf_bytes: [u8], pw_bytes: [u8], mut out_buf: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    let pw = std.text.from_utf8_lossy(pw_bytes)
+    let r: i32 = try {
+        let (doc, _) = pageblood.load_pdf_with_password(move raw, pw)?
+        let json = pageblood.get_outlines_json(doc)?
+        let n = json.len()
+        if out_buf.len() < n { return -(n.to_i32()) }
+        let i: u64 = 0
+        while i < n { out_buf[i] = json.byte(i); i = i + 1 }
+        n.to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+    r
+}
+
+@export("pb_links_json_pw")
+pub fn pb_links_json_pw(pdf_bytes: [u8], pw_bytes: [u8], page_index: u32, mut out_buf: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    let pw = std.text.from_utf8_lossy(pw_bytes)
+    let r: i32 = try {
+        let (doc, _) = pageblood.load_pdf_with_password(move raw, pw)?
+        let json = pageblood.get_page_links_json(doc, page_index.to_u64())?
+        let n = json.len()
+        if out_buf.len() < n { return -(n.to_i32()) }
+        let i: u64 = 0
+        while i < n { out_buf[i] = json.byte(i); i = i + 1 }
+        n.to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+    r
+}
+
+@export("pb_text_spans_json_pw")
+pub fn pb_text_spans_json_pw(pdf_bytes: [u8], pw_bytes: [u8], page_index: u32, mut out_buf: [u8]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    let pw = std.text.from_utf8_lossy(pw_bytes)
+    let r: i32 = try {
+        let (doc, _) = pageblood.load_pdf_with_password(move raw, pw)?
+        let json = pageblood.extract_page_text_spans_json(doc, page_index.to_u64())?
+        let n = json.len()
+        if out_buf.len() < n { return -(n.to_i32()) }
+        let i: u64 = 0
+        while i < n { out_buf[i] = json.byte(i); i = i + 1 }
+        n.to_i32()
+    } catch {
+        pageblood.PdfError { .. } => -1,
+    }
+    r
+}
+
+@export("pb_render_page_into_pw")
+pub fn pb_render_page_into_pw(pdf_bytes: [u8], pw_bytes: [u8], page_index: u32, dpi: f64, mut out_rgba: [u8], mut out_dims: [u32]) -> i32 {
+    let raw = pdf_bytes.to_vec()
+    let pw = std.text.from_utf8_lossy(pw_bytes)
+    let r: i32 = try {
+        let (doc, _) = pageblood.load_pdf_with_password(move raw, pw)?
+        let pm = pageblood.render_page_to_rgba(doc, page_index.to_u64(), dpi)?
+        if out_dims.len() >= 2 {
+            out_dims[0] = pm.width.to_u32()
+            out_dims[1] = pm.height.to_u32()
+        }
+        let n = pm.rgb.len()
+        if out_rgba.len() < n { return -(n.to_i32()) }
         let i: u64 = 0
         while i < n {
             out_rgba[i] = pm.rgb[i]

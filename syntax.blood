@@ -745,6 +745,7 @@ pub struct PdfDoc {
     pub bytes: Vec<u8>,
     pub xref: Vec<XRefEntry>,
     pub trailer: Vec<DictEntry>,
+    pub password: str,
 }
 
 pub fn find_startxref(data: [u8]) -> u64 fails { PdfError } {
@@ -1040,7 +1041,7 @@ pub fn load_pdf(move bytes: Vec<u8>) -> PdfDoc fails { PdfError } {
             if rt.len() == 0 {
                 fail PdfError { msg: "startxref not found and repair failed", at: 0 }
             }
-            return PdfDoc { bytes: bytes, xref: rx, trailer: rt }
+            return PdfDoc { bytes: bytes, xref: rx, trailer: rt, password: "" }
         },
         Option.Some(start) => {
             let cur = start
@@ -1067,7 +1068,7 @@ pub fn load_pdf(move bytes: Vec<u8>) -> PdfDoc fails { PdfError } {
                             if rt.len() == 0 {
                                 fail PdfError { msg: "xref parse failed and repair failed", at: cur }
                             }
-                            return PdfDoc { bytes: bytes, xref: rx, trailer: rt }
+                            return PdfDoc { bytes: bytes, xref: rx, trailer: rt, password: "" }
                         }
                         break
                     },
@@ -1087,7 +1088,7 @@ pub fn load_pdf(move bytes: Vec<u8>) -> PdfDoc fails { PdfError } {
                     },
                 }
             }
-            PdfDoc { bytes: bytes, xref: xref, trailer: first_trailer }
+            PdfDoc { bytes: bytes, xref: xref, trailer: first_trailer, password: "" }
         },
     }
 }
@@ -1241,7 +1242,7 @@ pub fn get_stream_bytes(doc: PdfDoc, obj: PdfObj) -> Vec<u8> fails { PdfError } 
     match resolve(doc, obj)? {
         PdfObj.Stream { dict, data_start, data_len } => {
             if ref_num > 0 {
-                let sh_opt = parse_security_handler(doc, "")?
+                let sh_opt = parse_security_handler(doc, doc.password)?
                 match sh_opt {
                     Option.Some(sh) => {
                         let cipher = doc.bytes[data_start..(data_start + data_len)]

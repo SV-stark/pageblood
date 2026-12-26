@@ -2,6 +2,16 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.10.0] - 2026-12-26
+
+### Added
+- **End-to-end password-aware rendering (`syntax.blood`, `crypto.blood`, `web/wasm.blood`):** Added `password: str` to `PdfDoc`, routed `get_stream_bytes` and `get_page_contents` through `doc.password`, and exported `pb_unlock_check`, `pb_outlines_json_pw`, `pb_links_json_pw`, `pb_text_spans_json_pw`, and `pb_render_page_into_pw` for browser-side decryption and rendering.
+- **Browser viewer Web Worker & continuous scroll (`docs/worker.js`, `docs/index.html`):** Moved `pageblood.wasm` execution off the main UI thread into a dedicated Web Worker with zero-copy transferable `ImageData` buffers, added continuous multi-page scroll (`IntersectionObserver` lazy rendering with `Scroll`/`Single` toggle), and added an interactive password modal.
+- **Desktop GUI `--password` support (`pageblood-gui/main.blood`):** Added `--password <pw>` CLI flag handling wired into `open_session_with_password` with clear status/error guidance.
+- **PDF 1.7 V5 SHA-256 key derivation (`crypto.blood`):** Added `derive_pdf_v5_file_key`.
+- **Shading, font & cache upgrades (`shading.blood`, `raster.blood`):** Wired `/ShadingType 4` dispatch to `render_type4_mesh_bytes`, added `type1_bytes` dispatch in `draw_text_bytes`, and added bounded `AssetCache` (`asset_cache_new`/`get`/`put`).
+- **Unit tests (`lib.blood`):** Added `pdf v5 sha256 key derivation` and `asset cache bounded eviction` (40/40 passing on Blood `0.0.23`).
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

@@ -143,6 +143,27 @@ pub fn render_shading(
         Option.Some(t) => t,
         Option.None => return (),
     }
+    if stype == 4 {
+        match resolved {
+            PdfObj.Stream { dict: ms_dict, data_start: ms_s, data_len: ms_l } => {
+                let mdata = decode_stream_raw(doc.bytes, ms_dict, ms_s, ms_l)?
+                let xmin: f64 = 0.0; let xmax: f64 = 612.0
+                let ymin: f64 = 0.0; let ymax: f64 = 792.0
+                match dict_get(ms_dict, "Decode") {
+                    Option.Some(PdfObj.Array(da)) => {
+                        if da.len() >= 4 {
+                            xmin = obj_as_f64(da[0]); xmax = obj_as_f64(da[1])
+                            ymin = obj_as_f64(da[2]); ymax = obj_as_f64(da[3])
+                        }
+                    },
+                    _ => (),
+                }
+                let _ = render_type4_mesh_bytes(mut pm, mdata, xmin, xmax, ymin, ymax, gs.fill_alpha, gs.clip)
+            },
+            _ => (),
+        }
+        return ()
+    }
     if stype != 2 && stype != 3 { return () }
     let cs = match dict_get(sd, "ColorSpace") {
         Option.Some(cso) => parse_colorspace(doc, cso.clone())?,

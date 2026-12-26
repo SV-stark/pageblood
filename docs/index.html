@@ -23,6 +23,7 @@
       padding: 5px 10px; font-size: 12.5px; cursor: pointer;
     }
     button:hover:not(:disabled), label.btn:hover { background: #383846; }
+    button.active { background: #4a2a2f; border-color: #ff5c5c; }
     button:disabled { opacity: 0.4; cursor: default; }
     input[type="file"] { display: none; }
     input[type="search"], input[type="password"] {
@@ -46,7 +47,7 @@
     .toc-item { padding: 3px 0; color: #d6d6e2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     main {
       flex: 1; display: flex; flex-direction: column; align-items: center;
-      padding: 20px; overflow: auto; gap: 12px;
+      padding: 20px; overflow: auto; gap: 16px;
     }
     #drop {
       border: 2px dashed #3c3c48; border-radius: 12px; padding: 48px 32px;
@@ -54,35 +55,62 @@
     }
     #drop.over { border-color: #ff5c5c; color: #ececf1; }
     #pw-bar {
-      display: none; align-items: center; gap: 8px; background: #262124;
-      border: 1px solid #59353a; border-radius: 8px; padding: 10px 14px; font-size: 13px;
+      display: none; align-items: center; gap: 10px; background: #262124;
+      border: 1px solid #59353a; border-radius: 8px; padding: 8px 14px; font-size: 13px;
     }
     #pw-bar.open { display: flex; }
-    #page-wrap {
-      position: relative; display: none; box-shadow: 0 10px 32px rgba(0,0,0,0.45);
-      border-radius: 4px; overflow: hidden; background: #fff; transform-origin: center top;
+    #pages {
+      display: none; flex-direction: column; align-items: center; gap: 18px; width: 100%;
     }
-    canvas { display: block; max-width: 100%; height: auto; }
-    #text-layer {
+    #pages.open { display: flex; }
+    .page-wrap {
+      position: relative; box-shadow: 0 10px 32px rgba(0,0,0,0.45);
+      border-radius: 4px; overflow: hidden; background: #fff; transform-origin: center top;
+      min-width: 320px; min-height: 414px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .page-wrap .page-placeholder {
+      position: absolute; color: #666; font-size: 13px; pointer-events: none;
+    }
+    .page-wrap.rendered .page-placeholder { display: none; }
+    .page-wrap canvas { display: block; max-width: 100%; height: auto; }
+    .text-layer {
       position: absolute; inset: 0; overflow: hidden; pointer-events: auto;
       user-select: text; -webkit-user-select: text;
     }
-    #text-layer span {
+    .text-layer span {
       position: absolute; white-space: pre; color: transparent; cursor: text;
       line-height: 1; transform-origin: 0% 0%;
     }
-    #text-layer span.hit { background: rgba(255, 224, 66, 0.45); border-radius: 2px; }
-    #text-layer span::selection { background: rgba(255, 92, 92, 0.35); }
-    #link-layer { position: absolute; inset: 0; pointer-events: none; }
-    #link-layer a {
-      position: absolute; pointer-events: auto; border-radius: 2px;
-    }
-    #link-layer a:hover { background: rgba(80, 160, 255, 0.18); }
+    .text-layer span.hit { background: rgba(255, 224, 66, 0.45); border-radius: 2px; }
+    .text-layer span::selection { background: rgba(255, 92, 92, 0.35); }
+    .link-layer { position: absolute; inset: 0; pointer-events: none; }
+    .link-layer a { position: absolute; pointer-events: auto; border-radius: 2px; }
+    .link-layer a:hover { background: rgba(80, 160, 255, 0.18); }
     .privacy { font-size: 12px; color: #7e7e8f; margin-top: 8px; }
+    /* Interactive Password Modal */
+    #pw-modal {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65);
+      display: none; align-items: center; justify-content: center; z-index: 100;
+    }
+    #pw-modal.open { display: flex; }
+    .modal-card {
+      background: #1c1c22; border: 1px solid #3c3c48; border-radius: 10px;
+      padding: 20px 24px; width: 340px; max-width: 92vw;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .modal-card h2 { margin: 0; font-size: 16px; }
+    .modal-card p { margin: 0; font-size: 13px; color: #a7a7b6; }
+    .modal-card input[type="password"] { width: 100%; padding: 8px 10px; font-size: 13.5px; }
+    .modal-error { color: #ff6b6b; font-size: 12.5px; min-height: 16px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .modal-actions .primary { background: #c93b44; border-color: #ff5c5c; }
+    .modal-actions .primary:hover:not(:disabled) { background: #df4650; }
     @media print {
-      header, #sidebar, #pw-bar, #drop { display: none !important; }
+      header, #sidebar, #pw-bar, #drop, #pw-modal { display: none !important; }
       body, main { background: #fff; padding: 0; }
-      #page-wrap { box-shadow: none; display: block !important; }
+      .page-wrap { box-shadow: none; break-after: page; }
     }
   </style>
 </head>
@@ -92,16 +120,17 @@
     <label class="btn" for="file-input">Open</label>
     <input id="file-input" type="file" accept="application/pdf,.pdf" />
     <button id="toc-btn" disabled>TOC</button>
+    <button id="mode-btn" disabled title="Toggle continuous scroll / single page">Scroll</button>
     <button id="prev" disabled>Prev</button>
     <button id="next" disabled>Next</button>
     <button id="zout" disabled>−</button>
     <button id="zin" disabled>+</button>
     <button id="zfit" disabled>Fit</button>
     <button id="rot" disabled>↻</button>
-    <input id="search" type="search" placeholder="Find in page…" disabled />
+    <input id="search" type="search" placeholder="Find in pages…" disabled />
     <button id="print-btn" disabled>Print</button>
     <button id="dl-btn" disabled>Save</button>
-    <span id="status">Loading pageblood.wasm…</span>
+    <span id="status">Loading pageblood.wasm worker…</span>
     <a class="gh-link" href="https://github.com/SV-stark/pageblood" target="_blank" rel="noopener noreferrer" title="View source on GitHub">
       <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
         <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
@@ -115,20 +144,30 @@
       <h3>Bookmarks</h3>
       <div id="toc-list">No bookmarks</div>
     </aside>
-    <main>
+    <main id="main">
       <div id="pw-bar">
         <span>Encrypted PDF detected (empty-password auto-decrypt attempted).</span>
+        <button id="pw-open-btn">Enter password…</button>
       </div>
       <div id="drop">
         <strong>Drop a PDF here</strong> or click <em>Open</em>.<br />
-        <div class="privacy">100% client-side WebAssembly — files never leave your browser.</div>
+        <div class="privacy">100% client-side WebAssembly (Web Worker) — files never leave your browser.</div>
       </div>
-      <div id="page-wrap">
-        <canvas id="canvas"></canvas>
-        <div id="text-layer"></div>
-        <div id="link-layer"></div>
-      </div>
+      <div id="pages"></div>
     </main>
+  </div>
+
+  <div id="pw-modal" role="dialog" aria-modal="true" aria-labelledby="pw-title">
+    <form class="modal-card" id="pw-form">
+      <h2 id="pw-title">Password Required</h2>
+      <p>This PDF is encrypted. Enter the document password to unlock it locally in your browser.</p>
+      <input id="pw-input" type="password" placeholder="Enter password" autocomplete="off" />
+      <div class="modal-error" id="pw-error"></div>
+      <div class="modal-actions">
+        <button type="button" id="pw-cancel">Cancel</button>
+        <button type="submit" class="primary" id="pw-submit">Unlock</button>
+      </div>
+    </form>
   </div>
 
   <script>
@@ -136,14 +175,17 @@
     const fileInput = document.getElementById('file-input');
     const dropEl = document.getElementById('drop');
     const pwBar = document.getElementById('pw-bar');
+    const pwOpenBtn = document.getElementById('pw-open-btn');
+    const pwModal = document.getElementById('pw-modal');
+    const pwForm = document.getElementById('pw-form');
+    const pwInput = document.getElementById('pw-input');
+    const pwError = document.getElementById('pw-error');
+    const pwCancel = document.getElementById('pw-cancel');
     const sidebar = document.getElementById('sidebar');
     const tocList = document.getElementById('toc-list');
-    const canvas = document.getElementById('canvas');
-    const pageWrap = document.getElementById('page-wrap');
-    const textLayer = document.getElementById('text-layer');
-    const linkLayer = document.getElementById('link-layer');
-    const ctx = canvas.getContext('2d');
+    const pagesEl = document.getElementById('pages');
     const tocBtn = document.getElementById('toc-btn');
+    const modeBtn = document.getElementById('mode-btn');
     const prevBtn = document.getElementById('prev');
     const nextBtn = document.getElementById('next');
     const zoutBtn = document.getElementById('zout');
@@ -154,19 +196,30 @@
     const printBtn = document.getElementById('print-btn');
     const dlBtn = document.getElementById('dl-btn');
 
-    let wasm = null;
+    let worker = null;
+    let workerReady = false;
     let pdfBytes = null;
     let pdfName = 'document.pdf';
     let pageCount = 0;
     let curPage = 0;
     let dpi = 120;
     let rotation = 0;
+    let scrollMode = true;
+    let reqCounter = 0;
+    let pageWraps = [];
+    let renderedDpi = new Map();
+    let inFlight = new Set();
+    let observer = null;
+    let lastPageSize = { w: 612, h: 792 };
 
     function setStatus(s) { statusEl.textContent = s; }
 
     function updateButtons() {
-      const has = !!pdfBytes;
+      const has = !!pdfBytes && pageCount > 0;
       tocBtn.disabled = !has;
+      modeBtn.disabled = !has;
+      modeBtn.textContent = scrollMode ? 'Scroll' : 'Single';
+      modeBtn.classList.toggle('active', scrollMode);
       prevBtn.disabled = !has || curPage <= 0;
       nextBtn.disabled = !has || curPage + 1 >= pageCount;
       zoutBtn.disabled = !has || dpi <= 72;
@@ -178,102 +231,18 @@
       dlBtn.disabled = !has;
     }
 
-    function withWasmBytes(bytes, fn) {
-      const e = wasm.exports;
-      const ptr = e.blood_alloc(bytes.length, 16) >>> 0;
-      if (!ptr) throw new Error('WASM OOM allocating input buffer');
-      try {
-        new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes);
-        return fn(ptr, bytes.length);
-      } finally {
-        e.blood_free(ptr, bytes.length);
-      }
+    function openPasswordModal(msg) {
+      pwError.textContent = msg || '';
+      pwInput.value = '';
+      pwModal.classList.add('open');
+      setTimeout(() => pwInput.focus(), 20);
     }
 
-    function callJsonExport(fnName, pdfPtr, pdfLen, extraArgs) {
-      const e = wasm.exports;
-      if (typeof e[fnName] !== 'function') return null;
-      let cap = 64 * 1024;
-      let bufPtr = e.blood_alloc(cap, 1) >>> 0;
-      try {
-        let n = e[fnName](pdfPtr, pdfLen, ...extraArgs, bufPtr, cap);
-        if (n < -1) {
-          e.blood_free(bufPtr, cap);
-          cap = -n;
-          bufPtr = e.blood_alloc(cap, 1) >>> 0;
-          n = e[fnName](pdfPtr, pdfLen, ...extraArgs, bufPtr, cap);
-        }
-        if (n <= 0) return null;
-        const jsonBytes = new Uint8Array(e.memory.buffer, bufPtr, n).slice();
-        return JSON.parse(new TextDecoder().decode(jsonBytes));
-      } catch (_) {
-        return null;
-      } finally {
-        e.blood_free(bufPtr, cap);
-      }
+    function closePasswordModal() {
+      pwModal.classList.remove('open');
     }
 
-    function applySearchHighlight() {
-      const q = (searchEl.value || '').trim().toLowerCase();
-      let hits = 0;
-      for (const sp of textLayer.querySelectorAll('span')) {
-        if (q && sp.textContent.toLowerCase().includes(q)) {
-          sp.classList.add('hit');
-          hits++;
-        } else {
-          sp.classList.remove('hit');
-        }
-      }
-      if (q) setStatus(`Page ${curPage + 1}/${pageCount} · ${hits} match(es) for "${q}"`);
-    }
-
-    function renderOverlays(pdfPtr, pdfLen) {
-      textLayer.innerHTML = '';
-      linkLayer.innerHTML = '';
-      const scale = dpi / 72.0;
-
-      const spans = callJsonExport('pb_text_spans_json', pdfPtr, pdfLen, [curPage]);
-      if (spans) {
-        const frag = document.createDocumentFragment();
-        for (const s of spans) {
-          if (!s.t) continue;
-          const el = document.createElement('span');
-          el.textContent = s.t;
-          el.style.left = (s.x * scale) + 'px';
-          el.style.top = (s.y * scale) + 'px';
-          el.style.fontSize = Math.max(1, s.fs * scale) + 'px';
-          el.style.height = Math.max(1, s.h * scale) + 'px';
-          if (s.w > 0) {
-            el.style.width = (s.w * scale) + 'px';
-          }
-          frag.appendChild(el);
-        }
-        textLayer.appendChild(frag);
-        applySearchHighlight();
-      }
-
-      const links = callJsonExport('pb_links_json', pdfPtr, pdfLen, [curPage]);
-      if (links) {
-        const lfrag = document.createDocumentFragment();
-        for (const lk of links) {
-          if (!lk.u || !/^https?:|^mailto:/i.test(lk.u)) continue;
-          const a = document.createElement('a');
-          a.href = lk.u;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          a.title = lk.u;
-          a.style.left = (lk.x * scale) + 'px';
-          a.style.top = (lk.y * scale) + 'px';
-          a.style.width = Math.max(2, lk.w * scale) + 'px';
-          a.style.height = Math.max(2, lk.h * scale) + 'px';
-          lfrag.appendChild(a);
-        }
-        linkLayer.appendChild(lfrag);
-      }
-    }
-
-    function loadOutlines(pdfPtr, pdfLen) {
-      const items = callJsonExport('pb_outlines_json', pdfPtr, pdfLen, []);
+    function populateOutlines(items) {
       if (!items || !items.length) {
         tocList.textContent = 'No bookmarks';
         return;
@@ -289,77 +258,248 @@
       }
     }
 
-    function renderCurrent() {
-      if (!wasm || !pdfBytes) return;
-      const e = wasm.exports;
-      const t0 = performance.now();
-      setStatus(`Rendering page ${curPage + 1}/${pageCount}…`);
-      try {
-        withWasmBytes(pdfBytes, (pdfPtr, pdfLen) => {
-          const dimsPtr = e.blood_alloc(8, 4) >>> 0;
-          let cap = Math.max(4 * 1024 * 1024, Math.ceil((dpi / 72) * (dpi / 72) * 800 * 1100 * 4));
-          let outPtr = e.blood_alloc(cap, 16) >>> 0;
-          try {
-            let n = e.pb_render_page_into(pdfPtr, pdfLen, curPage, dpi, outPtr, cap, dimsPtr, 2);
-            if (n < -1) {
-              e.blood_free(outPtr, cap);
-              cap = -n;
-              outPtr = e.blood_alloc(cap, 16) >>> 0;
-              n = e.pb_render_page_into(pdfPtr, pdfLen, curPage, dpi, outPtr, cap, dimsPtr, 2);
-            }
-            if (n <= 0) {
-              setStatus(`Render failed (code ${n})`);
-              return;
-            }
-            const dims = new Uint32Array(e.memory.buffer, dimsPtr, 2);
-            const w = dims[0], h = dims[1];
-            const rgba = new Uint8ClampedArray(e.memory.buffer, outPtr, w * h * 4).slice();
-            canvas.width = w;
-            canvas.height = h;
-            pageWrap.style.display = 'block';
-            pageWrap.style.transform = rotation ? `rotate(${rotation}deg)` : '';
-            dropEl.style.display = 'none';
-            ctx.putImageData(new ImageData(rgba, w, h), 0, 0);
-            renderOverlays(pdfPtr, pdfLen);
-            const ms = Math.round(performance.now() - t0);
-            if (!searchEl.value.trim()) {
-              setStatus(`Page ${curPage + 1}/${pageCount} · ${dpi} DPI · ${w}×${h} · ${ms} ms`);
-            }
-          } finally {
-            e.blood_free(outPtr, cap);
-            e.blood_free(dimsPtr, 8);
-          }
-        });
-      } catch (err) {
-        setStatus(`Error: ${err.message}`);
+    function applySearchHighlight() {
+      const q = (searchEl.value || '').trim().toLowerCase();
+      let hits = 0;
+      for (const sp of pagesEl.querySelectorAll('.text-layer span')) {
+        if (q && sp.textContent.toLowerCase().includes(q)) {
+          sp.classList.add('hit');
+          hits++;
+        } else {
+          sp.classList.remove('hit');
+        }
       }
+      if (q && pageCount > 0) setStatus(`${hits} match(es) for "${q}"`);
+    }
+
+    function applyRotation() {
+      const t = rotation ? `rotate(${rotation}deg)` : '';
+      for (const wrap of pageWraps) {
+        wrap.style.transform = t;
+      }
+    }
+
+    function requestPageRender(idx) {
+      if (!worker || !workerReady || !pdfBytes || idx < 0 || idx >= pageCount) return;
+      if (renderedDpi.get(idx) === dpi || inFlight.has(`${idx}@${dpi}`)) return;
+      const reqId = ++reqCounter;
+      inFlight.add(`${idx}@${dpi}`);
+      worker.postMessage({ type: 'render', pageIndex: idx, dpi, reqId });
+    }
+
+    function teardownObserver() {
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+    }
+
+    function buildPages() {
+      teardownObserver();
+      pagesEl.innerHTML = '';
+      pageWraps = [];
+      renderedDpi.clear();
+      inFlight.clear();
+      dropEl.style.display = 'none';
+      pagesEl.classList.add('open');
+
+      const estW = Math.round(lastPageSize.w * (dpi / 72));
+      const estH = Math.round(lastPageSize.h * (dpi / 72));
+      const indices = scrollMode
+        ? Array.from({ length: pageCount }, (_, i) => i)
+        : [curPage];
+
+      for (const i of indices) {
+        const wrap = document.createElement('div');
+        wrap.className = 'page-wrap';
+        wrap.dataset.page = String(i);
+        wrap.style.width = estW + 'px';
+        wrap.style.height = estH + 'px';
+        if (rotation) wrap.style.transform = `rotate(${rotation}deg)`;
+
+        const ph = document.createElement('div');
+        ph.className = 'page-placeholder';
+        ph.textContent = `Page ${i + 1}…`;
+
+        const canvas = document.createElement('canvas');
+        const textLayer = document.createElement('div');
+        textLayer.className = 'text-layer';
+        const linkLayer = document.createElement('div');
+        linkLayer.className = 'link-layer';
+
+        wrap.append(ph, canvas, textLayer, linkLayer);
+        pagesEl.appendChild(wrap);
+        pageWraps[i] = wrap;
+      }
+
+      if (scrollMode && 'IntersectionObserver' in window) {
+        observer = new IntersectionObserver((entries) => {
+          for (const ent of entries) {
+            const idx = Number(ent.target.dataset.page);
+            if (ent.isIntersecting) {
+              requestPageRender(idx);
+              if (ent.intersectionRatio > 0.35) {
+                curPage = idx;
+                updateButtons();
+              }
+            }
+          }
+        }, { rootMargin: '400px 0px', threshold: [0, 0.35] });
+        for (const i of indices) observer.observe(pageWraps[i]);
+      } else {
+        requestPageRender(curPage);
+      }
+
       updateButtons();
     }
 
-    async function loadFile(file) {
-      if (!wasm) return;
-      pdfName = file.name || 'document.pdf';
-      pdfBytes = new Uint8Array(await file.arrayBuffer());
-      const info = withWasmBytes(pdfBytes, (ptr, len) => {
-        const enc = typeof wasm.exports.pb_is_encrypted === 'function'
-          ? wasm.exports.pb_is_encrypted(ptr, len) : 0;
-        const cnt = wasm.exports.pb_page_count(ptr, len);
-        if (cnt > 0) loadOutlines(ptr, len);
-        return { enc, cnt };
-      });
-      pwBar.classList.toggle('open', info.enc === 1);
-      pageCount = info.cnt;
-      if (pageCount <= 0) {
-        setStatus(`Could not parse PDF (code ${pageCount})`);
-        pdfBytes = null;
-        updateButtons();
+    function onPageRendered(msg) {
+      inFlight.delete(`${msg.pageIndex}@${msg.dpi}`);
+      const wrap = pageWraps[msg.pageIndex];
+      if (!wrap || msg.dpi !== dpi) return;
+      if (!msg.ok) {
+        const ph = wrap.querySelector('.page-placeholder');
+        if (ph) ph.textContent = `Render failed (code ${msg.code})`;
+        setStatus(`Render failed on page ${msg.pageIndex + 1} (code ${msg.code})`);
         return;
       }
-      curPage = 0;
-      rotation = 0;
-      renderCurrent();
+
+      const canvas = wrap.querySelector('canvas');
+      const textLayer = wrap.querySelector('.text-layer');
+      const linkLayer = wrap.querySelector('.link-layer');
+      canvas.width = msg.w;
+      canvas.height = msg.h;
+      wrap.style.width = msg.w + 'px';
+      wrap.style.height = msg.h + 'px';
+      wrap.classList.add('rendered');
+      lastPageSize = { w: msg.w / (msg.dpi / 72), h: msg.h / (msg.dpi / 72) };
+
+      const ctx = canvas.getContext('2d');
+      ctx.putImageData(new ImageData(msg.rgba, msg.w, msg.h), 0, 0);
+
+      const scale = msg.dpi / 72.0;
+      textLayer.innerHTML = '';
+      if (msg.spans && msg.spans.length) {
+        const frag = document.createDocumentFragment();
+        for (const s of msg.spans) {
+          if (!s.t) continue;
+          const el = document.createElement('span');
+          el.textContent = s.t;
+          el.style.left = (s.x * scale) + 'px';
+          el.style.top = (s.y * scale) + 'px';
+          el.style.fontSize = Math.max(1, s.fs * scale) + 'px';
+          el.style.height = Math.max(1, s.h * scale) + 'px';
+          if (s.w > 0) el.style.width = (s.w * scale) + 'px';
+          frag.appendChild(el);
+        }
+        textLayer.appendChild(frag);
+      }
+
+      linkLayer.innerHTML = '';
+      if (msg.links && msg.links.length) {
+        const lfrag = document.createDocumentFragment();
+        for (const lk of msg.links) {
+          if (!lk.u || !/^https?:|^mailto:/i.test(lk.u)) continue;
+          const a = document.createElement('a');
+          a.href = lk.u;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.title = lk.u;
+          a.style.left = (lk.x * scale) + 'px';
+          a.style.top = (lk.y * scale) + 'px';
+          a.style.width = Math.max(2, lk.w * scale) + 'px';
+          a.style.height = Math.max(2, lk.h * scale) + 'px';
+          lfrag.appendChild(a);
+        }
+        linkLayer.appendChild(lfrag);
+      }
+
+      renderedDpi.set(msg.pageIndex, msg.dpi);
+      if (searchEl.value.trim()) {
+        applySearchHighlight();
+      } else {
+        setStatus(`Page ${msg.pageIndex + 1}/${pageCount} · ${msg.dpi} DPI · ${msg.w}×${msg.h} · ${msg.ms} ms`);
+      }
     }
 
+    function jumpToPage(idx) {
+      if (idx < 0 || idx >= pageCount) return;
+      curPage = idx;
+      if (scrollMode && pageWraps[idx]) {
+        pageWraps[idx].scrollIntoView({ behavior: 'smooth', block: 'start' });
+        requestPageRender(idx);
+        updateButtons();
+      } else {
+        buildPages();
+      }
+    }
+
+    function initWorker() {
+      worker = new Worker('./worker.js');
+      worker.onmessage = (ev) => {
+        const msg = ev.data;
+        if (msg.type === 'ready') {
+          workerReady = true;
+          setStatus('Ready — open a PDF');
+        } else if (msg.type === 'loaded') {
+          pwBar.classList.toggle('open', msg.enc === 1);
+          populateOutlines(msg.outlines);
+          pageCount = msg.pageCount;
+          if (pageCount <= 0) {
+            if (msg.enc === 1) {
+              setStatus('Encrypted PDF — password required');
+              openPasswordModal('');
+            } else {
+              setStatus(`Could not parse PDF (code ${pageCount})`);
+              pdfBytes = null;
+            }
+            updateButtons();
+            return;
+          }
+          curPage = 0;
+          rotation = 0;
+          buildPages();
+        } else if (msg.type === 'unlocked') {
+          if (msg.ok) {
+            closePasswordModal();
+            pageCount = msg.pageCount;
+            populateOutlines(msg.outlines);
+            curPage = 0;
+            rotation = 0;
+            buildPages();
+          } else {
+            pwError.textContent = 'Incorrect password. Please try again.';
+            pwInput.select();
+          }
+        } else if (msg.type === 'rendered') {
+          onPageRendered(msg);
+        } else if (msg.type === 'error') {
+          setStatus(`Error: ${msg.message}`);
+        }
+      };
+      worker.onerror = (err) => {
+        setStatus(`Worker error: ${err.message || err}`);
+      };
+      worker.postMessage({ type: 'init' });
+    }
+
+    async function loadFile(file) {
+      if (!worker || !workerReady) return;
+      pdfName = file.name || 'document.pdf';
+      const ab = await file.arrayBuffer();
+      pdfBytes = new Uint8Array(ab);
+      setStatus(`Loading ${pdfName}…`);
+      worker.postMessage({ type: 'load', bytes: ab.slice(0) });
+    }
+
+    pwOpenBtn.addEventListener('click', () => openPasswordModal(''));
+    pwCancel.addEventListener('click', closePasswordModal);
+    pwForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!worker || !pdfBytes) return;
+      pwError.textContent = 'Checking password…';
+      worker.postMessage({ type: 'unlock', password: pwInput.value });
+    });
     fileInput.addEventListener('change', (ev) => {
       if (ev.target.files[0]) loadFile(ev.target.files[0]);
     });
@@ -374,18 +514,22 @@
       if (f) loadFile(f);
     });
     tocBtn.addEventListener('click', () => sidebar.classList.toggle('open'));
-    prevBtn.addEventListener('click', () => { if (curPage > 0) { curPage--; renderCurrent(); } });
-    nextBtn.addEventListener('click', () => { if (curPage + 1 < pageCount) { curPage++; renderCurrent(); } });
-    zoutBtn.addEventListener('click', () => { if (dpi > 72) { dpi -= 24; renderCurrent(); } });
-    zinBtn.addEventListener('click', () => { if (dpi < 240) { dpi += 24; renderCurrent(); } });
+    modeBtn.addEventListener('click', () => {
+      scrollMode = !scrollMode;
+      buildPages();
+    });
+    prevBtn.addEventListener('click', () => jumpToPage(curPage - 1));
+    nextBtn.addEventListener('click', () => jumpToPage(curPage + 1));
+    zoutBtn.addEventListener('click', () => { if (dpi > 72) { dpi -= 24; buildPages(); } });
+    zinBtn.addEventListener('click', () => { if (dpi < 240) { dpi += 24; buildPages(); } });
     zfitBtn.addEventListener('click', () => {
       const avail = Math.max(400, window.innerWidth - (sidebar.classList.contains('open') ? 280 : 60));
-      dpi = Math.max(72, Math.min(240, Math.round((avail / 612) * 72)));
-      renderCurrent();
+      dpi = Math.max(72, Math.min(240, Math.round((avail / lastPageSize.w) * 72)));
+      buildPages();
     });
     rotBtn.addEventListener('click', () => {
       rotation = (rotation + 90) % 360;
-      pageWrap.style.transform = rotation ? `rotate(${rotation}deg)` : '';
+      applyRotation();
     });
     searchEl.addEventListener('input', applySearchHighlight);
     printBtn.addEventListener('click', () => window.print());
@@ -397,18 +541,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
-    (async () => {
-      try {
-        const res = await fetch('./pageblood.wasm');
-        if (!res.ok) throw new Error(`HTTP ${res.status} fetching pageblood.wasm`);
-        const { instance } = await WebAssembly.instantiateStreaming(res, {});
-        wasm = instance;
-        if (typeof wasm.exports.__wasm_call_ctors === 'function') wasm.exports.__wasm_call_ctors();
-        setStatus('Ready — open a PDF');
-      } catch (err) {
-        setStatus(`WASM load error: ${err.message}`);
-      }
-    })();
+    initWorker();
   </script>
 </body>
 </html>

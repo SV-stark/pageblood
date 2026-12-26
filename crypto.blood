@@ -290,6 +290,16 @@ pub fn derive_pdf_file_key(
     key
 }
 
+// PDF 1.7 ExtensionLevel 3 / ISO 32000-2 V5/R5 SHA-256 key derivation helper.
+pub fn derive_pdf_v5_file_key(password: [u8], validation_salt: [u8]) -> Vec<u8> {
+    let buf: Vec<u8> = Vec.with_capacity<u8>(password.len() + validation_salt.len())
+    let i: u64 = 0
+    while i < password.len() && i < 127 { buf.push(password[i]); i = i + 1 }
+    i = 0
+    while i < validation_salt.len() && i < 8 { buf.push(validation_salt[i]); i = i + 1 }
+    sha256_digest(buf)
+}
+
 pub fn derive_object_key(file_key: [u8], obj_num: u64, gen_num: u64, use_aes: bool) -> Vec<u8> {
     let buf = file_key.to_vec()
     buf.push((obj_num & 0xFF).to_u8())
@@ -565,6 +575,7 @@ pub fn decrypt_object_bytes(sh: SecurityHandler, obj_num: u64, gen_num: u64, dat
 
 pub fn load_pdf_with_password(move bytes: Vec<u8>, password: str) -> (PdfDoc, Option<SecurityHandler>) fails { PdfError } {
     let doc = load_pdf(move bytes)?
+    doc.password = password.clone()
     let sh_opt = parse_security_handler(doc, password)?
     (doc, sh_opt)
 }

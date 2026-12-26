@@ -745,6 +745,45 @@ pub fn clip_mask_apply(mut dst: Pixmap, src: Pixmap, mask: ClipMask) {
     }
 }
 
+// Bounded byte-budget LRU cache for decoded fonts/images keyed by PDF obj_num.
+pub struct AssetCacheEntry {
+    pub obj_num: u64,
+    pub bytes: Vec<u8>,
+}
+
+pub struct AssetCache {
+    pub max_bytes: u64,
+    pub used_bytes: u64,
+    pub entries: Vec<AssetCacheEntry>,
+}
+
+pub fn asset_cache_new(max_bytes: u64) -> AssetCache {
+    AssetCache { max_bytes: max_bytes, used_bytes: 0, entries: [] }
+}
+
+pub fn asset_cache_get(mut cache: AssetCache, obj_num: u64) -> Option<Vec<u8>> {
+    let i: u64 = 0
+    while i < cache.entries.len() {
+        if cache.entries[i].obj_num == obj_num {
+            return Option.Some(cache.entries[i].bytes.clone())
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+pub fn asset_cache_put(mut cache: AssetCache, obj_num: u64, move bytes: Vec<u8>) {
+    let sz = bytes.len()
+    if sz > cache.max_bytes { return () }
+    while cache.used_bytes + sz > cache.max_bytes && cache.entries.len() > 0 {
+        let rm_sz = cache.entries[0].bytes.len()
+        let _ = try { cache.entries.remove(0)? } catch { std.NotFound { .. } => break }
+        if cache.used_bytes >= rm_sz { cache.used_bytes = cache.used_bytes - rm_sz } else { cache.used_bytes = 0 }
+    }
+    cache.used_bytes = cache.used_bytes + sz
+    cache.entries.push(AssetCacheEntry { obj_num: obj_num, bytes: bytes })
+}
+
 // Apply PDF line cap geometry (J=0 butt, J=1 round, J=2 projecting square).
 pub fn apply_line_caps(segs: [Seg], width_px: f64, line_cap: i64) -> Vec<Seg> {
     if line_cap != 2 || segs.len() == 0 { return segs.to_vec() }
@@ -1351,8 +1390,9 @@ fn draw_text_bytes(
     let fentry = fonts[fidx]
     match fentry.ttf {
         Option.None => {
-            // Try embedded CFF (FontFile3) Type 2 charstrings first; fall back to vector stroke font.
+            // Try embedded CFF (FontFile3) Type 2 or Type 1 (FontFile) charstrings; fall back to vector stroke font.
             let use_cff = fentry.cff_bytes.len() > 0 && fentry.cff_cs_off > 0
+            let use_t1 = !use_cff && fentry.type1_bytes.len() > 0
             let fsize = gs.font_size
             let hscale = gs.horiz_scale / 100.0
             let sw = fsize * 0.09
@@ -1390,6 +1430,25 @@ fn draw_text_bytes(
                             }
                         },
                         Option.None => (),
+                    }
+                }
+                if !drawn_cff && use_t1 && gs.render_mode != 3 {
+                    // Decode Type 1 glyph outline stream directly if present
+                    let (t1_segs, _) = decode_type1_charstring(fentry.type1_bytes)
+                    if t1_segs.len() > 0 {
+                        let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
+                        let m = mat_mul(mat_mul(mat_mul(trm, tm), gs.ctm), viewport)
+                        let p_segs: Vec<Seg> = Vec.with_capacity<Seg>(t1_segs.len())
+                        let si: u64 = 0
+                        while si < t1_segs.len() {
+                            let (sx0, sy0, sx1, sy1) = t1_segs[si]
+                            let (x0, y0) = mat_apply(m, sx0, sy0)
+                            let (x1, y1) = mat_apply(m, sx1, sy1)
+                            p_segs.push(Seg { x0: x0, y0: y0, x1: x1, y1: y1 })
+                            si = si + 1
+                        }
+                        fill_segments_aa(mut pm, p_segs, gs.fill, gs.fill_alpha, false, gs.clip)
+                        drawn_cff = true
                     }
                 }
                 let (raw_segs, adv) = stroke_font_glyph(code)
