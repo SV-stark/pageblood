@@ -895,6 +895,41 @@ pub fn has_rtl_text(s: str) -> bool {
     false
 }
 
+pub fn get_outlines_json(doc: PdfDoc) -> str fails { PdfError } {
+    let items = get_outlines(doc)?
+    let out = "["
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"t\":\"")
+        out.push(json_escape_str(items[i].title))
+        out.push("\",\"l\":${items[i].level}}")
+        i = i + 1
+    }
+    out.push("]")
+    out
+}
+
+pub fn get_page_links_json(doc: PdfDoc, page_index: u64) -> str fails { PdfError } {
+    let (_, h_pt) = page_size_pt(doc, page_index)?
+    let links = get_page_links(doc, page_index)?
+    let out = "["
+    let i: u64 = 0
+    while i < links.len() {
+        let lk = links[i]
+        if i > 0 { out.push(",") }
+        let top_y = h_pt - lk.y1
+        let w_pt = lk.x1 - lk.x0
+        let h_lk = lk.y1 - lk.y0
+        out.push("{\"u\":\"")
+        out.push(json_escape_str(lk.uri))
+        out.push("\",\"x\":${(lk.x0 * 10.0).to_i64().to_f64() / 10.0},\"y\":${(top_y * 10.0).to_i64().to_f64() / 10.0},\"w\":${(w_pt * 10.0).to_i64().to_f64() / 10.0},\"h\":${(h_lk * 10.0).to_i64().to_f64() / 10.0}}")
+        i = i + 1
+    }
+    out.push("]")
+    out
+}
+
 pub fn get_page_links(doc: PdfDoc, page_index: u64) -> Vec<LinkAnnot> fails { PdfError } {
     let out: Vec<LinkAnnot> = []
     let pages = get_page_refs(doc)?
