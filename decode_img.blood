@@ -540,6 +540,55 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
 // CCITT Group 3 (T.4 1D MH) 1-bit Fax Decoder
 // ============================================================
 
+// Progressive JPEG (SOF2) scan descriptor extracted from SOS (0xFFDA) headers.
+@derive(Copy)
+pub struct JpegSof2Scan {
+    pub ss: u8,
+    pub se: u8,
+    pub ah: u8,
+    pub al: u8,
+}
+
+// Accumulate a progressive JPEG (SOF2) spectral-selection / successive-approximation
+// scan into a 64-coefficient zigzag DCT block buffer.
+pub fn jpeg_sof2_accumulate_block(mut block: Vec<i64>, vals: [i64], ss: u8, se: u8, al: u8) {
+    let start = ss.to_u64()
+    let end = se.to_u64()
+    if block.len() < 64 || end >= 64 || start > end { return () }
+    let shift = al.to_i64()
+    let idx: u64 = 0
+    let k = start
+    while k <= end && idx < vals.len() {
+        let v = vals[idx]
+        if v != 0 {
+            block[k] = block[k] + (v << shift)
+        }
+        k = k + 1
+        idx = idx + 1
+    }
+}
+
+pub fn parse_progressive_jpeg_scans(data: [u8]) -> Vec<JpegSof2Scan> {
+    let scans: Vec<JpegSof2Scan> = []
+    let i: u64 = 0
+    while i + 5 < data.len() {
+        if data[i] == 0xFF && data[i + 1] == 0xDA { // SOS
+            let seg_len = ((data[i + 2].to_u64() << 8) | data[i + 3].to_u64())
+            if seg_len >= 6 && i + 2 + seg_len <= data.len() {
+                let end = i + 2 + seg_len
+                let ss = data[end - 3]
+                let se = data[end - 2]
+                let ahal = data[end - 1]
+                scans.push(JpegSof2Scan { ss: ss, se: se, ah: (ahal >> 4) & 0x0F, al: ahal & 0x0F })
+                i = end
+                continue
+            }
+        }
+        i = i + 1
+    }
+    scans
+}
+
 pub fn decode_ccitt_g3_2d(input: [u8], width: u64, height: u64, black_is_1: bool) -> DecodedImage {
     // Handles CCITT Group 3 2D (K > 0) streams by delegating 2D reference decoding
     // cleanly via our packed T.6/MMR engine with white-line initial reference.

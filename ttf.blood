@@ -376,10 +376,79 @@ fn ttf_load_glyph_into(
     }
 }
 
+// Apply hinted 26.6 fixed-point coordinate deltas back onto loaded glyph contour points.
+pub fn ttf_hint_apply_to_glyph(mut glyph: TtfGlyph, dx_26_6: [i64], dy_26_6: [i64], upm: f64) {
+    let scale = if upm > 0.0 { 1.0 / 64.0 } else { 0.0 }
+    let idx: u64 = 0
+    let ci: u64 = 0
+    while ci < glyph.contours.len() {
+        let pi: u64 = 0
+        while pi < glyph.contours[ci].pts.len() {
+            if idx < dx_26_6.len() {
+                glyph.contours[ci].pts[pi].x = glyph.contours[ci].pts[pi].x + dx_26_6[idx].to_f64() * scale
+            }
+            if idx < dy_26_6.len() {
+                glyph.contours[ci].pts[pi].y = glyph.contours[ci].pts[pi].y + dy_26_6[idx].to_f64() * scale
+            }
+            idx = idx + 1
+            pi = pi + 1
+        }
+        ci = ci + 1
+    }
+}
+
 pub fn ttf_load_glyph(font: TtfFont, gid: u64) -> TtfGlyph {
     let contours: Vec<TtfContour> = []
     ttf_load_glyph_into(font, gid, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, mut contours, 0)
     TtfGlyph { contours: contours, advance: ttf_advance_width(font, gid) }
+}
+
+// Look up any TrueType table directory entry (e.g. "fpgm", "prep", "cvt ").
+pub fn ttf_find_table(font: TtfFont, tag: str) -> Option<(u64, u64)> {
+    if font.data.len() < 12 { return Option.None }
+    let num_tables = u16_be(font.data, 4)
+    let i: u64 = 0
+    while i < num_tables {
+        let rec = 12 + i * 16
+        if rec + 16 > font.data.len() { break }
+        if tag_eq(font.data, rec, tag) {
+            let off = u32_be(font.data, rec + 8)
+            let len = u32_be(font.data, rec + 12)
+            if off + len <= font.data.len() {
+                return Option.Some((off, len))
+            }
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+// Extract the bytecode instruction slice from a simple glyph's `glyf` entry.
+pub fn ttf_glyph_instructions(font: TtfFont, gid: u64) -> Vec<u8> {
+    if gid >= font.num_glyphs { return [] }
+    let o0: u64 = 0
+    let o1: u64 = 0
+    if font.index_to_loc_fmt == 0 {
+        let p = font.loca_off + gid * 2
+        if p + 4 > font.data.len() { return [] }
+        o0 = u16_be(font.data, p) * 2
+        o1 = u16_be(font.data, p + 2) * 2
+    } else {
+        let p = font.loca_off + gid * 4
+        if p + 8 > font.data.len() { return [] }
+        o0 = u32_be(font.data, p)
+        o1 = u32_be(font.data, p + 4)
+    }
+    if o1 <= o0 || font.glyf_off + o1 > font.data.len() { return [] }
+    let g = font.glyf_off + o0
+    let n_contours = i16_be(font.data, g)
+    if n_contours <= 0 { return [] }
+    let ins_len_pos = g + 10 + n_contours.to_u64() * 2
+    if ins_len_pos + 2 > font.glyf_off + o1 { return [] }
+    let ins_len = u16_be(font.data, ins_len_pos)
+    let ins_start = ins_len_pos + 2
+    if ins_start + ins_len > font.glyf_off + o1 { return [] }
+    font.data[ins_start..(ins_start + ins_len)].to_vec()
 }
 
 pub fn ttf_glyph_to_segments(glyph: TtfGlyph, m0: f64, m1: f64, m2: f64, m3: f64, tx: f64, ty: f64) -> Vec<(f64, f64, f64, f64)> {

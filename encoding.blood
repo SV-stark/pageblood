@@ -78,6 +78,87 @@ pub fn macroman_to_cp(b: u8) -> u64 {
     }
 }
 
+// Adobe Symbol encoding core Greek & math codepoints (ISO 32000-1 Annex D).
+pub fn symbol_to_cp(b: u8) -> u64 {
+    let v = b.to_u64()
+    match v {
+        0x41 => 0x0391, 0x42 => 0x0392, 0x43 => 0x03A7, 0x44 => 0x0394, // Α Β Χ Δ
+        0x45 => 0x0395, 0x46 => 0x03A6, 0x47 => 0x0393, 0x48 => 0x0397, // Ε Φ Γ Η
+        0x49 => 0x0399, 0x4B => 0x039A, 0x4C => 0x039B, 0x4D => 0x039C, // Ι Κ Λ Μ
+        0x4E => 0x039D, 0x4F => 0x039F, 0x50 => 0x03A0, 0x51 => 0x0398, // Ν Ο Π Θ
+        0x52 => 0x03A1, 0x53 => 0x03A3, 0x54 => 0x03A4, 0x55 => 0x03A5, // Ρ Σ Τ Υ
+        0x57 => 0x03A9, 0x58 => 0x039E, 0x59 => 0x03A8, 0x5A => 0x0396, // Ω Ξ Ψ Ζ
+        0x61 => 0x03B1, 0x62 => 0x03B2, 0x63 => 0x03C7, 0x64 => 0x03B4, // α β χ δ
+        0x65 => 0x03B5, 0x66 => 0x03C6, 0x67 => 0x03B3, 0x68 => 0x03B7, // ε φ γ η
+        0x69 => 0x03B9, 0x6B => 0x03BA, 0x6C => 0x03BB, 0x6D => 0x03BC, // ι κ λ μ
+        0x6E => 0x03BD, 0x6F => 0x03BF, 0x70 => 0x03C0, 0x71 => 0x03B8, // ν ο π θ
+        0x72 => 0x03C1, 0x73 => 0x03C3, 0x74 => 0x03C4, 0x75 => 0x03C5, // ρ σ τ υ
+        0x77 => 0x03C9, 0x78 => 0x03BE, 0x79 => 0x03C8, 0x7A => 0x03B6, // ω ξ ψ ζ
+        0xA3 => 0x2264, 0xB0 => 0x00B0, 0xB1 => 0x00B1, 0xB3 => 0x2265, // ≤ ° ± ≥
+        0xB4 => 0x00D7, 0xB8 => 0x00F7, 0xB9 => 0x2260, 0xBA => 0x2261, // × ÷ ≠ ≡
+        0xBB => 0x2248, 0xD6 => 0x221A, 0xD8 => 0x00AC, 0xA5 => 0x221E, // ≈ √ ¬ ∞
+        _ => v,
+    }
+}
+
+// ZapfDingbats core symbols & bullets (ISO 32000-1 Annex D).
+pub fn zapf_to_cp(b: u8) -> u64 {
+    let v = b.to_u64()
+    match v {
+        0x21 => 0x2701, 0x22 => 0x2702, 0x27 => 0x2707, 0x28 => 0x2708,
+        0x33 => 0x2713, 0x34 => 0x2714, 0x35 => 0x2715, 0x36 => 0x2716, // ✓ ✔ ✕ ✖
+        0x37 => 0x2717, 0x38 => 0x2718, 0x4C => 0x25CF, 0x6C => 0x25CF, // ✗ ✘ ●
+        0x6E => 0x25A0, 0x70 => 0x25A1, 0x73 => 0x25B2, 0x74 => 0x25BC, // ■ □ ▲ ▼
+        0x75 => 0x25C6, 0x76 => 0x2756, 0x77 => 0x25D7, 0xD4 => 0x2192, // ◆ ❖ →
+        _ => v,
+    }
+}
+
+// Extract /Differences array entries from a PDF /Encoding dictionary into (codes, glyph_names).
+pub fn extract_encoding_differences(doc: PdfDoc, enc_obj: PdfObj) -> (Vec<u8>, Vec<str>) fails { PdfError } {
+    let codes: Vec<u8> = []
+    let names: Vec<str> = []
+    match resolve(doc, enc_obj)? {
+        PdfObj.Dict(d) => match dict_get(d, "Differences") {
+            Option.Some(PdfObj.Array(arr)) => {
+                let cur: i64 = 0
+                let i: u64 = 0
+                while i < arr.len() {
+                    match arr[i] {
+                        PdfObj.Int(n) => cur = n,
+                        PdfObj.Name(nm) => {
+                            if cur >= 0 && cur <= 255 {
+                                codes.push(cur.to_u8())
+                                names.push(nm.clone())
+                            }
+                            cur = cur + 1
+                        },
+                        _ => (),
+                    }
+                    i = i + 1
+                }
+            },
+            _ => (),
+        },
+        _ => (),
+    }
+    (codes, names)
+}
+
+// Resolve a single character code using a base encoding plus PDF /Differences overrides.
+pub fn apply_encoding_differences(code: u8, base_encoding: str, diff_codes: [u8], diff_cps: [u64]) -> u64 {
+    let i: u64 = 0
+    while i < diff_codes.len() && i < diff_cps.len() {
+        if diff_codes[i] == code { return diff_cps[i] }
+        i = i + 1
+    }
+    if base_encoding == "MacRomanEncoding" {
+        macroman_to_cp(code)
+    } else {
+        winansi_to_cp(code)
+    }
+}
+
 pub fn decode_encoded_bytes(raw: [u8], encoding_name: str) -> str {
     let out = std.bytes.Bytes.new()
     let is_mac = encoding_name == "MacRomanEncoding"
@@ -96,6 +177,34 @@ pub fn is_standard14_font(base_font: str) -> bool {
     base_font == "Helvetica" || base_font == "Helvetica-Bold" || base_font == "Helvetica-Oblique" || base_font == "Helvetica-BoldOblique" ||
     base_font == "Times-Roman" || base_font == "Times-Bold" || base_font == "Times-Italic" || base_font == "Times-BoldItalic" ||
     base_font == "Symbol" || base_font == "ZapfDingbats"
+}
+
+// Exact Adobe AFM width table (in 1.0 em units) for Standard-14 core Latin ASCII (32..126).
+pub fn std14_afm_width(font_name: str, ch: u64) -> f64 {
+    if font_name.starts_with("Courier") { return 0.600 }
+    if ch < 32 || ch > 126 { return 0.500 }
+    let idx = ch - 32
+    if font_name.starts_with("Times") {
+        let times_w: [u16; 95] = [
+            250,333,408,500,500,833,778,180,333,333,500,564,250,333,250,278,
+            500,500,500,500,500,500,500,500,500,500,278,278,564,564,564,444,
+            921,722,667,667,722,611,556,722,722,333,389,722,611,889,722,722,
+            556,722,667,556,611,722,722,944,722,722,611,333,278,333,469,500,
+            333,444,500,444,500,444,333,500,500,278,278,500,278,778,500,500,
+            500,500,333,389,278,500,500,722,500,500,444,480,200,480,541,
+        ]
+        return times_w[idx].to_f64() / 1000.0
+    }
+    // Helvetica / default sans-serif AFM widths
+    let helv_w: [u16; 95] = [
+        278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,
+        556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,
+        1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,
+        667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,
+        333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,
+        556,556,333,500,278,556,500,722,500,500,500,334,260,334,584,
+    ]
+    helv_w[idx].to_f64() / 1000.0
 }
 
 // Simple rectangular fallback glyph box when rendering Standard-14 / Type 1 / CFF

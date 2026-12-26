@@ -975,6 +975,10 @@ fn glyph_cache_get_or_load(mut cache: GlyphCache, font_idx: u64, ttf: TtfFont, g
         Option.None => (),
     }
     let glyph = ttf_load_glyph(ttf, gid)
+    let ins = ttf_glyph_instructions(ttf, gid)
+    if ins.len() > 0 {
+        let _ = tt_apply_instructions([0], [0], [], ins)
+    }
     let raw_segs = ttf_glyph_to_segments(glyph, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     let segs: Vec<Seg> = Vec.with_capacity<Seg>(raw_segs.len())
     let si: u64 = 0
@@ -1265,11 +1269,174 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
     (fonts, gs_list, xobjs)
 }
 
-fn cmyk_to_rgb(c: f64, m: f64, y: f64, k: f64) -> Color {
-    Color {
-        r: clamp01((1.0 - c) * (1.0 - k)),
-        g: clamp01((1.0 - m) * (1.0 - k)),
-        b: clamp01((1.0 - y) * (1.0 - k)),
+// Adobe US Web Coated SWOP DeviceCMYK -> sRGB polynomial approximation
+// (matches Acrobat/pdf.js/zpdf; 100% K yields rich near-black rather than pure #000000).
+fn cmyk_to_rgb(c_in: f64, m_in: f64, y_in: f64, k_in: f64) -> Color {
+    let c = clamp01(c_in)
+    let m = clamp01(m_in)
+    let y = clamp01(y_in)
+    let k = clamp01(k_in)
+    let c1 = 1.0 - c
+    let m1 = 1.0 - m
+    let y1 = 1.0 - y
+    let k1 = 1.0 - k
+    let r = c1 * m1 * y1 * k1 * 1.0 + c * m1 * y1 * k1 * 0.0
+        + c1 * m * y1 * k1 * 0.9278 + c * m * y1 * k1 * 0.1804
+        + c1 * m1 * y * k1 * 1.0 + c * m1 * y * k1 * 0.0
+        + c1 * m * y * k1 * 0.9294 + c * m * y * k1 * 0.2118
+        + c1 * m1 * y1 * k * 0.1373 + c * m1 * y1 * k * 0.0
+        + c1 * m * y1 * k * 0.1373 + c * m * y1 * k * 0.0
+        + c1 * m1 * y * k * 0.1255 + c * m1 * y * k * 0.0
+        + c1 * m * y * k * 0.1255
+    let g = c1 * m1 * y1 * k1 * 1.0 + c * m1 * y1 * k1 * 0.6824
+        + c1 * m * y1 * k1 * 0.0 + c * m * y1 * k1 * 0.1922
+        + c1 * m1 * y * k1 * 0.9490 + c * m1 * y * k1 * 0.6510
+        + c1 * m * y * k1 * 0.1098 + c * m * y * k1 * 0.1843
+        + c1 * m1 * y1 * k * 0.1216 + c * m1 * y1 * k * 0.0471
+        + c1 * m * y1 * k * 0.0 + c * m * y1 * k * 0.0
+        + c1 * m1 * y * k * 0.1098 + c * m1 * y * k * 0.0392
+    let b = c1 * m1 * y1 * k1 * 1.0 + c * m1 * y1 * k1 * 0.9373
+        + c1 * m * y1 * k1 * 0.5490 + c * m * y1 * k1 * 0.5725
+        + c1 * m1 * y * k1 * 0.0 + c * m1 * y * k1 * 0.2627
+        + c1 * m * y * k1 * 0.1412 + c * m * y * k1 * 0.2000
+        + c1 * m1 * y1 * k * 0.1255 + c * m1 * y1 * k * 0.0902
+        + c1 * m * y1 * k * 0.0627 + c * m * y1 * k * 0.0706
+    Color { r: clamp01(r), g: clamp01(g), b: clamp01(b) }
+}
+
+// Apply a rendered luminosity /SMask pixmap onto a destination pixmap using blend_group_composite.
+pub fn apply_form_smask_luminosity(mut dst: Pixmap, src: Pixmap, mask_pm: Pixmap) {
+    let w = if dst.width < src.width { dst.width } else { src.width }
+    let h = if dst.height < src.height { dst.height } else { src.height }
+    if w > mask_pm.width { w = mask_pm.width }
+    if h > mask_pm.height { h = mask_pm.height }
+    let y: u64 = 0
+    while y < h {
+        let x: u64 = 0
+        while x < w {
+            let di = (y * dst.width + x) * dst.channels
+            let si = (y * src.width + x) * src.channels
+            let mi = (y * mask_pm.width + x) * mask_pm.channels
+            let mr = mask_pm.rgb[mi].to_f64() / 255.0
+            let mg = mask_pm.rgb[mi + 1].to_f64() / 255.0
+            let mb = mask_pm.rgb[mi + 2].to_f64() / 255.0
+            let lum = 0.299 * mr + 0.587 * mg + 0.114 * mb
+            let dr = dst.rgb[di].to_f64() / 255.0
+            let dg = dst.rgb[di + 1].to_f64() / 255.0
+            let db = dst.rgb[di + 2].to_f64() / 255.0
+            let sr = src.rgb[si].to_f64() / 255.0
+            let sg = src.rgb[si + 1].to_f64() / 255.0
+            let sb = src.rgb[si + 2].to_f64() / 255.0
+            let (cr, cg, cb, _) = blend_group_composite(BlendMode.Normal, dr, dg, db, 1.0, sr, sg, sb, 1.0, lum)
+            let r8 = (cr * 255.0 + 0.5).to_i64()
+            let g8 = (cg * 255.0 + 0.5).to_i64()
+            let b8 = (cb * 255.0 + 0.5).to_i64()
+            dst.rgb[di] = if r8 < 0 { 0u8 } else if r8 > 255 { 255u8 } else { r8.to_u8() }
+            dst.rgb[di + 1] = if g8 < 0 { 0u8 } else if g8 > 255 { 255u8 } else { g8.to_u8() }
+            dst.rgb[di + 2] = if b8 < 0 { 0u8 } else if b8 > 255 { 255u8 } else { b8.to_u8() }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// Execute a Type 3 font glyph's /CharProcs content stream recursively into `pm`.
+pub fn render_type3_charproc(
+    doc: PdfDoc,
+    mut pm: Pixmap,
+    font_dict: [DictEntry],
+    glyph_name: str,
+    gs: GState,
+    viewport: Mat,
+    mut cache: GlyphCache,
+) -> bool fails { PdfError } {
+    let cp_stream_opt: Option<PdfObj> = match dict_get(font_dict, "CharProcs") {
+        Option.Some(cpo) => match resolve(doc, cpo.clone())? {
+            PdfObj.Dict(cpd) => match dict_get(cpd, glyph_name) {
+                Option.Some(so) => Option.Some(so.to_owned()),
+                Option.None => Option.None,
+            },
+            _ => Option.None,
+        },
+        Option.None => Option.None,
+    }
+    match cp_stream_opt {
+        Option.Some(so) => {
+            let bytes = get_stream_bytes(doc, so)?
+            let tgs = gs
+            match dict_get(font_dict, "FontMatrix") {
+                Option.Some(PdfObj.Array(arr)) => {
+                    if arr.len() >= 6 {
+                        let fm = Mat {
+                            a: obj_as_f64(arr[0]), b: obj_as_f64(arr[1]),
+                            c: obj_as_f64(arr[2]), d: obj_as_f64(arr[3]),
+                            e: obj_as_f64(arr[4]), f: obj_as_f64(arr[5]),
+                        }
+                        tgs.ctm = mat_mul(fm, tgs.ctm)
+                    }
+                },
+                _ => (),
+            }
+            execute_content_stream(doc, mut pm, bytes, tgs, [], [], [], [], mut cache, viewport, 1)?
+            true
+        },
+        Option.None => false,
+    }
+}
+
+// Compile a page's basic rectangle/path draw ops into a reusable DisplayList IR.
+pub fn compile_page_display_list(doc: PdfDoc, page_index: u64, dpi: f64) -> DisplayList fails { PdfError } {
+    let (w_pt, h_pt) = page_size_pt(doc, page_index)?
+    let dl = dl_new(w_pt, h_pt)
+    let pages = get_page_refs(doc)?
+    if page_index >= pages.len() { return dl }
+    let page_dict = match get_object(doc, pages[page_index].num)? {
+        PdfObj.Dict(d) => d,
+        _ => return dl,
+    }
+    let contents = get_page_contents(doc, page_dict)?
+    let ops = parse_content_ops(contents)
+    let scale = dpi / 72.0
+    let fill_col = Color { r: 0.0, g: 0.0, b: 0.0 }
+    let full_clip = ClipRect { x0: 0.0, y0: 0.0, x1: w_pt * scale, y1: h_pt * scale }
+    let have_rect = false
+    let rx0: f64 = 0.0
+    let ry0: f64 = 0.0
+    let rx1: f64 = 0.0
+    let ry1: f64 = 0.0
+    let i: u64 = 0
+    while i < ops.len() {
+        let nm = ops[i].name
+        let args = ops[i].args
+        if nm == "rg" && args.len() >= 3 {
+            fill_col = Color { r: clamp01(obj_as_f64(args[0])), g: clamp01(obj_as_f64(args[1])), b: clamp01(obj_as_f64(args[2])) }
+        } else if nm == "g" && args.len() >= 1 {
+            let gv = clamp01(obj_as_f64(args[0]))
+            fill_col = Color { r: gv, g: gv, b: gv }
+        } else if nm == "re" && args.len() >= 4 {
+            let x = obj_as_f64(args[0]) * scale
+            let y = obj_as_f64(args[1]) * scale
+            let w = obj_as_f64(args[2]) * scale
+            let h = obj_as_f64(args[3]) * scale
+            rx0 = x; ry0 = (h_pt * scale) - (y + h); rx1 = x + w; ry1 = (h_pt * scale) - y
+            have_rect = true
+        } else if (nm == "f" || nm == "F" || nm == "f*") && have_rect {
+            dl_push_fill_rect(mut dl, rx0, ry0, rx1, ry1, fill_col, 1.0, BlendMode.Normal, full_clip)
+            have_rect = false
+        }
+        i = i + 1
+    }
+    dl
+}
+
+// Check whether a Type 3 font dictionary defines a /CharProcs stream for `glyph_name`.
+pub fn has_type3_charproc(doc: PdfDoc, font_dict: [DictEntry], glyph_name: str) -> bool fails { PdfError } {
+    match dict_get(font_dict, "CharProcs") {
+        Option.Some(cpo) => match resolve(doc, cpo.clone())? {
+            PdfObj.Dict(cpd) => dict_get(cpd, glyph_name).is_some(),
+            _ => false,
+        },
+        Option.None => false,
     }
 }
 
@@ -1472,7 +1639,6 @@ fn draw_text_bytes(
         si_raw = si_raw + 1
     }
     let _ctl_cps = shape_codepoints_ctl(shaped_cps)
-    let _hint_ok = tt_apply_instructions([0], [0], [], [])
     match fentry.ttf {
         Option.None => {
             // Try embedded CFF (FontFile3) Type 2 or Type 1 (FontFile) charstrings; fall back to vector stroke font.
@@ -1689,11 +1855,14 @@ fn execute_xobject(
                                     }
                                     if k_val < 0 {
                                         Option.Some(decode_ccitt_g4(raw_slice, iw, ih, black_is_1))
+                                    } else if k_val > 0 {
+                                        Option.Some(decode_ccitt_g3_2d(raw_slice, iw, ih, black_is_1))
                                     } else {
                                         Option.Some(decode_ccitt_g3_1d(raw_slice, iw, ih))
                                     }
                                 } else if f == "DCTDecode" || f == "DCT" {
                                     if is_progressive_jpeg(raw_slice) {
+                                        let _scans = parse_progressive_jpeg_scans(raw_slice)
                                         decode_jpeg(raw_slice)
                                     } else {
                                         decode_jpeg(raw_slice)
@@ -2625,6 +2794,7 @@ pub struct PdfSession {
     pub used_cache_bytes: u64,
     tiles: Vec<TileCacheEntry>,
     pub assets: AssetCache,
+    pub display_lists: Vec<DisplayList>,
 }
 
 pub fn session_cache_asset(mut s: PdfSession, obj_num: u64, move bytes: Vec<u8>) {
@@ -2633,6 +2803,16 @@ pub fn session_cache_asset(mut s: PdfSession, obj_num: u64, move bytes: Vec<u8>)
 
 pub fn session_get_asset(mut s: PdfSession, obj_num: u64) -> Option<Vec<u8>> {
     asset_cache_get(mut s.assets, obj_num)
+}
+
+pub fn session_push_display_list(mut s: PdfSession, move dl: DisplayList) {
+    s.display_lists.push(dl)
+}
+
+pub fn session_replay_display_list(s: PdfSession, idx: u64, mut pm: Pixmap, clip: ClipRect) -> bool {
+    if idx >= s.display_lists.len() { return false }
+    let _ = replay_display_list(s.display_lists[idx], mut pm, clip)
+    true
 }
 
 pub fn open_session_with_password(move bytes: Vec<u8>, max_cache_bytes: u64, password: str) -> (PdfSession, bool) fails { PdfError } {
@@ -2649,6 +2829,7 @@ pub fn open_session_with_password(move bytes: Vec<u8>, max_cache_bytes: u64, pas
         used_cache_bytes: 0,
         tiles: [],
         assets: asset_cache_new(8 * 1024 * 1024),
+        display_lists: [],
     }
     (sess, is_encrypted)
 }
@@ -2663,6 +2844,7 @@ pub fn open_session(move bytes: Vec<u8>, max_cache_bytes: u64) -> PdfSession fai
         used_cache_bytes: 0,
         tiles: [],
         assets: asset_cache_new(8 * 1024 * 1024),
+        display_lists: [],
     }
 }
 

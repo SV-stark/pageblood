@@ -143,6 +143,14 @@ pub fn decode_type2_charstring(cs: [u8]) -> Vec<(f64, f64, f64, f64)> {
                 segs.push((x * scale, y * scale, sx * scale, sy * scale))
             }
             break
+        } else if b0 == 11 {
+            // return from subroutine
+            break
+        } else if b0 == 10 || b0 == 29 {
+            // callsubr / callgsubr — pop biased index safely when invoked without Subrs INDEX
+            if stack.len() > 0 {
+                let _ = try { stack.remove(stack.len() - 1)? } catch { std.NotFound { .. } => 0.0 }
+            }
         } else if b0 == 21 {
             // rmoveto
             if have_path && (x != sx || y != sy) {

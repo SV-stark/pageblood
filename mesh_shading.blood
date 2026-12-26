@@ -75,6 +75,32 @@ pub struct TilingPatternInfo {
     pub bbox_y1: f64,
 }
 
+// Renders a PDF ShadingType 5 lattice-form free-mesh grid via Gouraud triangles.
+pub fn render_type5_lattice_mesh(
+    mut pm: Pixmap,
+    verts: [(f64, f64, Color)],
+    cols: u64,
+    rows: u64,
+    alpha: f64,
+    clip: ClipRect,
+) {
+    if cols < 2 || rows < 2 || verts.len() < cols * rows { return () }
+    let r: u64 = 0
+    while r + 1 < rows {
+        let c: u64 = 0
+        while c + 1 < cols {
+            let (x0, y0, c0) = verts[r * cols + c]
+            let (x1, y1, c1) = verts[r * cols + c + 1]
+            let (x2, y2, c2) = verts[(r + 1) * cols + c]
+            let (x3, y3, c3) = verts[(r + 1) * cols + c + 1]
+            fill_gouraud_triangle(mut pm, x0, y0, c0, x1, y1, c1, x2, y2, c2, alpha, clip)
+            fill_gouraud_triangle(mut pm, x1, y1, c1, x3, y3, c3, x2, y2, c2, alpha, clip)
+            c = c + 1
+        }
+        r = r + 1
+    }
+}
+
 pub fn parse_tiling_pattern_info(dict: [DictEntry]) -> Option<TilingPatternInfo> {
     let ptype = match dict_get_int(dict, "PatternType") {
         Option.Some(p) => p,

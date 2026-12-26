@@ -327,6 +327,25 @@ fn compute_hash_r6(password: [u8], salt: [u8], udata: [u8]) -> Vec<u8> {
     k
 }
 
+// ISO 32000-2 §7.6.4.3.4 Algorithm 11: verify user password against /U[0..32] for V5/R5/R6.
+pub fn verify_pdf_v5_password(password: [u8], u_entry: [u8], rev: i64) -> bool {
+    if u_entry.len() < 40 { return false }
+    let salt = u_entry[32..40]
+    let computed = if rev >= 6 {
+        compute_hash_r6(password, salt, [])
+    } else {
+        derive_pdf_v5_file_key(password, salt)
+    }
+    if computed.len() < 32 { return false }
+    let diff: u8 = 0
+    let i: u64 = 0
+    while i < 32 {
+        diff = diff | (computed[i] ^ u_entry[i])
+        i = i + 1
+    }
+    diff == 0
+}
+
 pub fn derive_object_key(file_key: [u8], obj_num: u64, gen_num: u64, use_aes: bool) -> Vec<u8> {
     let buf = file_key.to_vec()
     buf.push((obj_num & 0xFF).to_u8())

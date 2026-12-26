@@ -1,5 +1,68 @@
 namespace pageblood
 
+// Scan an inline image block starting at `BI` (after skipping "BI") through `ID` ... `EI`.
+// Returns normalized dictionary entries, binary data start/end offsets, and position after `EI`.
+pub fn parse_inline_image_block(data: [u8], bi_body_start: u64) -> Option<(Vec<DictEntry>, u64, u64, u64)> {
+    let entries: Vec<DictEntry> = []
+    let p = bi_body_start
+    let n = data.len()
+    let found_id = false
+    while p < n {
+        p = skip_ws_comments(data, p)
+        if p >= n { break }
+        if p + 2 <= n && data[p] == 73u8 && data[p + 1] == 68u8 { // "ID"
+            p = p + 2
+            if p < n && (data[p] == 32u8 || data[p] == 10u8 || data[p] == 13u8) { p = p + 1 }
+            found_id = true
+            break
+        }
+        if data[p] != 47u8 { break } // expect '/'
+        let k_res: Option<(PdfObj, u64)> = try { Option.Some(parse_obj(data, p, 0)?) } catch { PdfError { .. } => Option.None }
+        match k_res {
+            Option.Some((PdfObj.Name(raw_k), kp)) => {
+                p = skip_ws_comments(data, kp)
+                let v_res: Option<(PdfObj, u64)> = try { Option.Some(parse_obj(data, p, 0)?) } catch { PdfError { .. } => Option.None }
+                match v_res {
+                    Option.Some((val, vp)) => {
+                        entries.push(DictEntry { key: normalize_inline_image_key(raw_k), val: val })
+                        p = vp
+                    },
+                    Option.None => break,
+                }
+            },
+            _ => break,
+        }
+    }
+    if !found_id { return Option.None }
+    let img_start = p
+    let scan = p
+    while scan + 2 <= n {
+        if data[scan] == 69u8 && data[scan + 1] == 73u8 { // "EI"
+            let before_ok = scan == img_start || data[scan - 1] == 32u8 || data[scan - 1] == 10u8 || data[scan - 1] == 13u8
+            let after_ok = scan + 2 == n || data[scan + 2] == 32u8 || data[scan + 2] == 10u8 || data[scan + 2] == 13u8
+            if before_ok && after_ok {
+                return Option.Some((entries, img_start, scan, scan + 2))
+            }
+        }
+        scan = scan + 1
+    }
+    Option.None
+}
+
+// Normalize abbreviated inline image (BI/ID/EI) dictionary keys to standard PDF names.
+pub fn normalize_inline_image_key(k: str) -> str {
+    if k == "BPC" { "BitsPerComponent" }
+    else if k == "CS" { "ColorSpace" }
+    else if k == "D" { "Decode" }
+    else if k == "DP" { "DecodeParms" }
+    else if k == "F" { "Filter" }
+    else if k == "H" { "Height" }
+    else if k == "IM" { "ImageMask" }
+    else if k == "I" { "Interpolate" }
+    else if k == "W" { "Width" }
+    else { k.clone() }
+}
+
 pub struct PdfOp {
     pub name: str,
     pub args: Vec<PdfObj>,

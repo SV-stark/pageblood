@@ -42,6 +42,18 @@ pub fn writer_put_obj(mut w: IncrementalWriter, num: u64, gen: u64, body_str: st
     })
 }
 
+// Append an RC4-encrypted indirect object for incremental updates to encrypted PDFs.
+pub fn writer_put_obj_encrypted(mut w: IncrementalWriter, sh: SecurityHandler, num: u64, gen: u64, body_str: str) {
+    let plain = std.bytes.of_str(body_str)
+    let okey = derive_object_key(sh.file_key, num, gen, false)
+    let cipher = rc4_crypt(okey, plain)
+    w.updates.push(UpdatedObj {
+        num: num,
+        gen: gen,
+        body: cipher,
+    })
+}
+
 fn pdf_escape_lit(s: str) -> str {
     let out = ""
     let i: u64 = 0

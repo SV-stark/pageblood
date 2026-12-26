@@ -2,6 +2,35 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.13.0] - 2026-12-26
+
+### Added
+- **Toolkit module (`toolkit.blood`):** Added `downsample_rgb_box` (2D box-filter RGB downsampling), `redact_content_ops` (token-level text/image strip + blackout box), `dedup_form_field_name` (AcroForm merge deduplication), and `validate_pdfa_basic` (PDF/A-1b/2b rule checks for `/Encrypt`, trailer `/ID`, header version, and `/OutputIntents`).
+- **`mutool draw`-compatible CLI flags (`bench_cli.blood`):** Added `-o <out.png>`, `-r <dpi>`, and `-p <page>` alongside legacy positional args (`<input.pdf> [out.png] [dpi]`).
+- **Fonts, encodings & hinting (`ttf.blood`, `cff.blood`, `encoding.blood`, `raster.blood`):**
+  - `ttf_find_table` (`fpgm`/`prep`/`cvt `), `ttf_glyph_instructions` (`glyf` simple-glyph bytecode extractor wired into `glyph_cache_get_or_load`), and `ttf_hint_apply_to_glyph`.
+  - Safe `return` (`11`) and `callsubr`/`callgsubr` (`10`/`29`) handling in `decode_type2_charstring`.
+  - Exact Adobe AFM ASCII width tables (`std14_afm_width`) for Helvetica, Times-Roman, and Courier.
+  - `symbol_to_cp`, `zapf_to_cp`, `extract_encoding_differences`, and `apply_encoding_differences`.
+  - `has_type3_charproc` and recursive `render_type3_charproc`.
+- **Content, color & compositing (`content.blood`, `colorspace.blood`, `mesh_shading.blood`, `raster.blood`):**
+  - `normalize_inline_image_key` and `parse_inline_image_block` (`BI ... ID <binary> EI`).
+  - Upgraded `cmyk_to_rgb` to Adobe's **US Web Coated SWOP** polynomial approximation (rich near-black for 100% K).
+  - `eval_icc_trc_gamma` and `eval_icc_matrix_rgb` (3×3 ICC color matrix).
+  - `render_type5_lattice_mesh` dispatching Type 5 lattice grids through `fill_gouraud_triangle`.
+  - `apply_form_smask_luminosity` modulating alpha by luminance via `blend_group_composite`.
+  - `compile_page_display_list` and `DisplayList` cache (`display_lists`, `session_push_display_list`, `session_replay_display_list`) on `PdfSession`.
+- **Codecs, text & security (`decode_img.blood`, `jbig2_jpx.blood`, `text.blood`, `syntax.blood`, `crypto.blood`, `writer.blood`):**
+  - `JpegSof2Scan`, `parse_progressive_jpeg_scans`, `jpeg_sof2_accumulate_block`, and `decode_ccitt_g3_2d` wired for `K > 0`.
+  - `decode_jbig2_text_region`.
+  - `dehyphenate_text` and `extract_page_text_clean`.
+  - Central `ParseLimits` (`default_parse_limits`, `check_stream_limit`) enforced in `decode_flate`.
+  - Constant-time `verify_pdf_v5_password` (ISO 32000-2 Algorithm 11 `/U[0..32]` check) and `writer_put_obj_encrypted`.
+- **Unit tests (`lib.blood`):** Added 16 new tests covering all additions (**`71/71` passing** on Blood `0.0.23`).
+
+### Changed
+- Updated `README.md` roadmap to remove stale already-shipped items.
+
 ## [0.12.0] - 2026-12-26
 
 ### Added

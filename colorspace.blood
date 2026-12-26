@@ -219,6 +219,26 @@ pub fn parse_colorspace(doc: PdfDoc, obj: PdfObj) -> ColorSpace fails { PdfError
     }
 }
 
+// Evaluates an ICC curv TRC gamma curve with clamping.
+pub fn eval_icc_trc_gamma(v: f64, gamma: f64) -> f64 {
+    if v <= 0.0 { return 0.0 }
+    if v >= 1.0 { return 1.0 }
+    cs_f64_pow_approx(v, gamma)
+}
+
+// Evaluates a 3x3 ICC color matrix (e.g. D50 XYZ -> linear sRGB).
+pub fn eval_icc_matrix_rgb(r: f64, g: f64, b: f64, m: [f64]) -> (f64, f64, f64) {
+    if m.len() < 9 { return (r, g, b) }
+    let or = m[0] * r + m[1] * g + m[2] * b
+    let og = m[3] * r + m[4] * g + m[5] * b
+    let ob = m[6] * r + m[7] * g + m[8] * b
+    (
+        if or < 0.0 { 0.0 } else if or > 1.0 { 1.0 } else { or },
+        if og < 0.0 { 0.0 } else if og > 1.0 { 1.0 } else { og },
+        if ob < 0.0 { 0.0 } else if ob > 1.0 { 1.0 } else { ob },
+    )
+}
+
 pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {
     match cs {
         ColorSpace.DeviceGray => {

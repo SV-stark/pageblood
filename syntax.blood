@@ -1,5 +1,27 @@
 namespace pageblood
 
+// Central resource/DoS safety limits for PDF parsing (inspired by zpdf ParseLimits).
+@derive(Copy)
+pub struct ParseLimits {
+    pub max_depth: u64,
+    pub max_stream_bytes: u64,
+    pub max_string_bytes: u64,
+    pub max_objects: u64,
+}
+
+pub fn default_parse_limits() -> ParseLimits {
+    ParseLimits {
+        max_depth: 64,
+        max_stream_bytes: 128 * 1024 * 1024,
+        max_string_bytes: 16 * 1024 * 1024,
+        max_objects: 2_000_000,
+    }
+}
+
+pub fn check_stream_limit(limits: ParseLimits, len: u64) -> bool {
+    len <= limits.max_stream_bytes
+}
+
 pub struct PdfError {
     pub msg: str,
     pub at: u64,
@@ -629,7 +651,9 @@ fn inflate_err_none(e: std.compress.deflate.Error) -> Option<Vec<u8>> {
 }
 
 pub fn decode_flate(input: [u8], max_out: u64) -> Vec<u8> fails { PdfError } {
-    let opts = std.compress.deflate.Options { max_out: max_out, max_blocks: 1_000_000, size_hint: 0 }
+    let lim = default_parse_limits()
+    let eff_max = if check_stream_limit(lim, max_out) { max_out } else { lim.max_stream_bytes }
+    let opts = std.compress.deflate.Options { max_out: eff_max, max_blocks: 1_000_000, size_hint: 0 }
     let r: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate_zlib(input, opts)?) } catch { e => inflate_err_none(e) }
     match r {
         Option.Some(v) => return v,

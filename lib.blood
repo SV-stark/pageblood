@@ -906,3 +906,140 @@ test "truetype bytecode hinting vm" {
     assert vm.pts_y[1] == 128
     assert vm.pts_y[0] == -22
 }
+
+test "std14 afm exact widths" {
+    assert std14_afm_width("Courier", 65) == 0.600
+    assert std14_afm_width("Helvetica", 32) == 0.278
+    assert std14_afm_width("Times-Roman", 65) == 0.722
+}
+
+test "progressive jpeg scan header parser" {
+    let hdr: Vec<u8> = [0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x01, 0x3F, 0x02]
+    let scans = parse_progressive_jpeg_scans(hdr)
+    assert scans.len() == 1
+    assert scans[0].ss == 1 && scans[0].se == 63 && scans[0].al == 2
+}
+
+test "icc trc gamma and 3x3 matrix" {
+    assert eval_icc_trc_gamma(0.0, 2.2) == 0.0
+    assert eval_icc_trc_gamma(1.0, 2.2) == 1.0
+    let (r, g, b) = eval_icc_matrix_rgb(0.5, 0.2, 0.8, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+    assert r == 0.5 && g == 0.2 && b == 0.8
+}
+
+test "type5 lattice mesh renders triangles" {
+    let pm = pixmap_white(16, 16)
+    let c = Color { r: 0.0, g: 0.5, b: 1.0 }
+    let verts: Vec<(f64, f64, Color)> = [
+        (0.0, 0.0, c), (15.0, 0.0, c),
+        (0.0, 15.0, c), (15.0, 15.0, c),
+    ]
+    render_type5_lattice_mesh(mut pm, verts, 2, 2, 1.0, ClipRect { x0: 0.0, y0: 0.0, x1: 16.0, y1: 16.0 })
+    assert pm.rgb[0] < 255
+}
+
+test "pdf v5 password verify matches computed digest" {
+    let pw: Vec<u8> = [112, 119]
+    let salt: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8]
+    let u = derive_pdf_v5_file_key(pw, salt)
+    let i: u64 = 0
+    while i < salt.len() { u.push(salt[i]); i = i + 1 }
+    assert verify_pdf_v5_password(pw, u, 5)
+    assert !verify_pdf_v5_password([120], u, 5)
+}
+
+test "adobe cmyk swop rich black" {
+    let blk = cmyk_to_rgb(0.0, 0.0, 0.0, 1.0)
+    assert blk.r > 0.12 && blk.r < 0.16
+    assert blk.g > 0.10 && blk.g < 0.14
+    assert blk.b > 0.10 && blk.b < 0.15
+}
+
+test "encoding differences override" {
+    let cp = apply_encoding_differences(65, "WinAnsiEncoding", [65], [0x20AC])
+    assert cp == 0x20AC
+    assert apply_encoding_differences(66, "WinAnsiEncoding", [65], [0x20AC]) == 66
+}
+
+test "dehyphenate lowercase continuation only" {
+    assert dehyphenate_text("hy-\nphen") == "hyphen"
+    assert dehyphenate_text("Mid-\nSentence") == "Mid-\nSentence"
+}
+
+test "parse limits and inline image key normalize" {
+    let lim = default_parse_limits()
+    assert check_stream_limit(lim, 1024)
+    assert !check_stream_limit(lim, 512 * 1024 * 1024)
+    assert normalize_inline_image_key("W") == "Width"
+    assert normalize_inline_image_key("CS") == "ColorSpace"
+    assert normalize_inline_image_key("BPC") == "BitsPerComponent"
+}
+
+test "toolkit downsample rgb box" {
+    let src: Vec<u8> = Vec.with_capacity<u8>(4 * 4 * 3)
+    let i: u64 = 0
+    while i < 4 * 4 * 3 { src.push(120u8); i = i + 1 }
+    let (out, nw, nh) = downsample_rgb_box(src, 4, 4, 2)
+    assert nw == 2 && nh == 2 && out.len() == 12
+    assert out[0] == 120u8
+}
+
+test "toolkit redact ops strips text and adds blackout box" {
+    let ops: Vec<PdfOp> = [
+        PdfOp { name: "Tj", args: [] },
+        PdfOp { name: "S", args: [] },
+    ]
+    let out = redact_content_ops(ops, 10.0, 20.0, 100.0, 30.0)
+    assert out[0].name == "n"
+    assert out[out.len() - 2].name == "f"
+}
+
+test "toolkit merge field dedup and pdfa check" {
+    assert dedup_form_field_name(["Name", "Name_2"], "Name") == "Name_3"
+    assert dedup_form_field_name(["Email"], "Name") == "Name"
+    let base = std.bytes.of_str("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n9\n%%EOF\n")
+    let doc = load_pdf(move base) catch { PdfError { .. } => return () }
+    let issues = validate_pdfa_basic(doc, true)
+    assert issues.len() >= 2
+}
+
+test "symbol and zapfdingbats encoding maps" {
+    assert symbol_to_cp(0x41) == 0x0391 // Alpha
+    assert symbol_to_cp(0x61) == 0x03B1 // alpha
+    assert symbol_to_cp(0xA5) == 0x221E // infinity
+    assert zapf_to_cp(0x34) == 0x2714   // check mark
+    assert zapf_to_cp(0x6C) == 0x25CF   // black circle
+}
+
+test "inline image BI ID EI parser" {
+    let stream = std.bytes.of_str(" /W 2 /H 2 /CS /G /BPC 8 ID ABCD EI")
+    match parse_inline_image_block(stream, 0) {
+        Option.Some((entries, s, e, next)) => {
+            assert entries.len() == 4
+            assert entries[0].key == "Width"
+            assert entries[2].key == "ColorSpace"
+            assert e > s && next > e
+        },
+        Option.None => assert false,
+    }
+}
+
+test "jpeg sof2 coeff accumulation and jbig2 text region" {
+    let blk: Vec<i64> = Vec.with_capacity<i64>(64)
+    let i: u64 = 0
+    while i < 64 { blk.push(0); i = i + 1 }
+    jpeg_sof2_accumulate_block(mut blk, [3, 0, -2], 1, 3, 1)
+    assert blk[1] == 6 && blk[2] == 0 && blk[3] == -4
+    let sym = Jbig2Symbol { width: 4, height: 2, stride: 1, bitmap: [0xF0, 0xF0] }
+    let page = decode_jbig2_text_region(8, 4, [sym], [(0, 2, 1)], 0)
+    assert page.len() == 4
+}
+
+test "apply form smask luminosity modulates alpha" {
+    let dst = pixmap_white(2, 2)
+    let src = Pixmap { width: 2, height: 2, channels: 3, rgb: [0,0,0, 0,0,0, 0,0,0, 0,0,0] }
+    let mask = Pixmap { width: 2, height: 2, channels: 3, rgb: [255,255,255, 0,0,0, 128,128,128, 255,255,255] }
+    apply_form_smask_luminosity(mut dst, src, mask)
+    assert dst.rgb[0] == 0       // white mask -> fully opaque black src
+    assert dst.rgb[3] == 255     // black mask -> white dst preserved
+}

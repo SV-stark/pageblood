@@ -146,10 +146,9 @@ The test suite covers stream filters, XRef repair, color spaces, standard encodi
 
 ## Roadmap & Known Limitations
 
-- **Fonts & Shaping:** Dispatch `type1.blood` charstrings inside `draw_text_bytes` (eexec decrypt & load already wired), plus complex OpenType shaping/bidi for unembedded scripts.
-- **Security:** Full PDF 1.7 V5/R5/R6 password verification and interactive password input modal in `pageblood-gui` and `docs/index.html`.
-- **Advanced Codecs:** Full arithmetic JBIG2 region decoding, JPEG2000 EBCOT tier-1/tier-2 decoding, progressive JPEG (`SOF2`) scan decoding, and full CCITT G3 2D reference tables.
-- **Graphics & Color:** Full `ICCBased` ICC profile evaluation, Form XObject `/ExtGState` `/SMask` transparency groups, dispatch Type 4–7 mesh shadings and tiling patterns in `execute_content_stream`, round/bevel line joins (`j`), and non-rectangular clip mask integration in `execute_content_stream`.
-- **Performance:** Wire `display_list.blood` into `PdfSession` for zero-reparse pan/zoom + bounded LRU cache for decoded fonts/images.
-- **Browser & Desktop UX:** Multi-page continuous scroll, Web Worker off-main-thread rendering in `docs/index.html`, and clickable internal outline destinations.
-- **Editing & Forms:** Interactive AcroForm filling, annotation authoring, and merge/split built on top of `writer.blood`.
+- **Fonts & Hinting:** Full `ToUnicode` → `shape_codepoints_ctl` glyph rendering for Indic/Arabic, full `glyf`/`fpgm`/`prep` TrueType bytecode extraction, Standard-14 AFM width tables, and CFF/Type 1 subroutines (`callsubr`/`callgsubr`).
+- **Advanced Codecs:** Progressive JPEG (`SOF2`) multi-scan decoding, full CCITT G3 2D reference tables, and full multi-tile/packet-header EBCOT Tier-2 JPEG 2000 & JBIG2 text/halftone regions.
+- **Graphics & Color:** Full `ICCBased` TRC/matrix LUT evaluation, Type 5–7 mesh shadings & `/PatternType 1` tiling patterns inside `execute_content_stream`, non-rectangular `ClipMask` integration in `W`/`W*`, and `/SMask` luminosity mask lookup in transparency groups.
+- **Performance & Security:** `display_list.blood` recording/replay wired into `PdfSession` for zero-reparse pan/zoom, removing `@derive(Copy)` from `GState`, and full AES-256 `/U`/`/O`/`/Perms` verification for PDF 1.7 V5/R5/R6.
+- **UX & Editing:** Clickable internal outline destinations, full interactive AcroForm rendering, annotation authoring, and merge/split built on `writer.blood`.
+- **Ecosystem:** Optional C ABI wrapper (`pageblood-c`) or `mutool draw`-compatible CLI for non-Blood apps.

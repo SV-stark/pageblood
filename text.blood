@@ -884,6 +884,40 @@ fn is_indic_codepoint(cp: u64) -> bool {
     cp >= 0x0900 && cp <= 0x0D7F // Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam
 }
 
+// Merge end-of-line hyphenation when the next line starts with a lowercase ASCII letter.
+pub fn dehyphenate_text(s: str) -> str {
+    let n = s.len()
+    if n < 3 { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 45u8 && i + 2 < n && s.byte(i + 1) == 10u8 {
+            let next = s.byte(i + 2)
+            if next >= 97u8 && next <= 122u8 {
+                i = i + 2 // drop "-\n"
+                continue
+            }
+        }
+        if b == 45u8 && i + 3 < n && s.byte(i + 1) == 13u8 && s.byte(i + 2) == 10u8 {
+            let next = s.byte(i + 3)
+            if next >= 97u8 && next <= 122u8 {
+                i = i + 3 // drop "-\r\n"
+                continue
+            }
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+// Convenience wrapper returning page text with end-of-line hyphenation merged.
+pub fn extract_page_text_clean(doc: PdfDoc, page_index: u64) -> str fails { PdfError } {
+    let raw = extract_page_text(doc, page_index)?
+    dehyphenate_text(raw)
+}
+
 pub fn has_rtl_text(s: str) -> bool {
     let i: u64 = 0
     while i < s.len() {

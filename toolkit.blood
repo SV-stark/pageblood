@@ -1,0 +1,146 @@
+namespace pageblood
+
+// Pure-Blood PDF toolkit utilities (inspired by zpdf Phase 5):
+// - Box-filter RGB image downsampling (max_image_dimension)
+// - Token-level redaction (strip text/image draw ops & blackout box)
+// - Document merge AcroForm field name deduplication
+// - PDF/A-1b / PDF/A-2b basic compliance validator
+
+pub fn downsample_rgb_box(src: [u8], w: u64, h: u64, max_dim: u64) -> (Vec<u8>, u64, u64) {
+    if max_dim == 0 || (w <= max_dim && h <= max_dim) || w == 0 || h == 0 {
+        return (src.to_vec(), w, h)
+    }
+    let nw = if w >= h { max_dim } else { (w * max_dim + h / 2) / h }
+    let nh = if h > w { max_dim } else { (h * max_dim + w / 2) / w }
+    if nw == 0 { nw = 1 }
+    if nh == 0 { nh = 1 }
+    let out: Vec<u8> = Vec.with_capacity<u8>(nw * nh * 3)
+    let dy: u64 = 0
+    while dy < nh {
+        let sy0 = (dy * h) / nh
+        let sy1 = ((dy + 1) * h) / nh
+        if sy1 <= sy0 { sy1 = sy0 + 1 }
+        if sy1 > h { sy1 = h }
+        let dx: u64 = 0
+        while dx < nw {
+            let sx0 = (dx * w) / nw
+            let sx1 = ((dx + 1) * w) / nw
+            if sx1 <= sx0 { sx1 = sx0 + 1 }
+            if sx1 > w { sx1 = w }
+            let sr: u64 = 0
+            let sg: u64 = 0
+            let sb: u64 = 0
+            let cnt: u64 = 0
+            let y = sy0
+            while y < sy1 {
+                let x = sx0
+                while x < sx1 {
+                    let idx = (y * w + x) * 3
+                    if idx + 2 < src.len() {
+                        sr = sr + src[idx].to_u64()
+                        sg = sg + src[idx + 1].to_u64()
+                        sb = sb + src[idx + 2].to_u64()
+                        cnt = cnt + 1
+                    }
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            if cnt > 0 {
+                out.push((sr / cnt).to_u8())
+                out.push((sg / cnt).to_u8())
+                out.push((sb / cnt).to_u8())
+            } else {
+                out.push(0); out.push(0); out.push(0)
+            }
+            dx = dx + 1
+        }
+        dy = dy + 1
+    }
+    (out, nw, nh)
+}
+
+// Token-level redaction: strips text-show and image `Do` operators, downgrades path
+// paint ops to `n`, and appends a solid black redaction rectangle.
+pub fn redact_content_ops(ops: [PdfOp], rx: f64, ry: f64, rw: f64, rh: f64) -> Vec<PdfOp> {
+    let out: Vec<PdfOp> = []
+    let i: u64 = 0
+    while i < ops.len() {
+        let nm = ops[i].name
+        if nm == "Tj" || nm == "TJ" || nm == "'" || nm == "\"" || nm == "Do" {
+            // Strip text-drawing and XObject draw commands
+        } else if nm == "S" || nm == "s" || nm == "f" || nm == "F" || nm == "f*" || nm == "B" || nm == "B*" || nm == "b" || nm == "b*" {
+            out.push(PdfOp { name: "n", args: [] })
+        } else {
+            out.push(PdfOp { name: nm.clone(), args: ops[i].args.clone() })
+        }
+        i = i + 1
+    }
+    out.push(PdfOp { name: "q", args: [] })
+    out.push(PdfOp { name: "rg", args: [PdfObj.Real(0.0), PdfObj.Real(0.0), PdfObj.Real(0.0)] })
+    out.push(PdfOp { name: "re", args: [PdfObj.Real(rx), PdfObj.Real(ry), PdfObj.Real(rw), PdfObj.Real(rh)] })
+    out.push(PdfOp { name: "f", args: [] })
+    out.push(PdfOp { name: "Q", args: [] })
+    out
+}
+
+// Deduplicate an AcroForm field name during document merge (appends _2, _3, ...).
+pub fn dedup_form_field_name(existing: [str], name: str) -> str {
+    let found = false
+    let i: u64 = 0
+    while i < existing.len() {
+        if existing[i] == name { found = true; break }
+        i = i + 1
+    }
+    if !found { return name.clone() }
+    let suffix: u64 = 2
+    while suffix < 1000 {
+        let cand = "${name}_$suffix"
+        let clash = false
+        let j: u64 = 0
+        while j < existing.len() {
+            if existing[j] == cand { clash = true; break }
+            j = j + 1
+        }
+        if !clash { return cand }
+        suffix = suffix + 1
+    }
+    "${name}_dup"
+}
+
+pub struct PdfaIssue {
+    pub rule: str,
+    pub message: str,
+}
+
+// Basic PDF/A-1b / PDF/A-2b validator checking encryption, trailer /ID, and /OutputIntents.
+pub fn validate_pdfa_basic(doc: PdfDoc, is_pdfa_1b: bool) -> Vec<PdfaIssue> {
+    let issues: Vec<PdfaIssue> = []
+    if dict_get(doc.trailer, "Encrypt").is_some() {
+        issues.push(PdfaIssue { rule: "encryption", message: "PDF/A forbids encryption (/Encrypt present)" })
+    }
+    if dict_get(doc.trailer, "ID").is_none() {
+        issues.push(PdfaIssue { rule: "trailer-id", message: "PDF/A requires trailer /ID array" })
+    }
+    // Check PDF header version for PDF/A-1b (max PDF-1.4)
+    if is_pdfa_1b && doc.bytes.len() >= 8 {
+        if doc.bytes[5] == 49u8 && doc.bytes[7] > 52u8 {
+            issues.push(PdfaIssue { rule: "version", message: "PDF/A-1b allows maximum PDF-1.4 header" })
+        }
+    }
+    match dict_get_ref(doc.trailer, "Root") {
+        Option.Some(rr) => {
+            let root_opt: Option<PdfObj> = try { Option.Some(get_object(doc, rr.num)?) } catch { PdfError { .. } => Option.None }
+            match root_opt {
+                Option.Some(PdfObj.Dict(cat)) => {
+                    if dict_get(cat, "OutputIntents").is_none() {
+                        issues.push(PdfaIssue { rule: "output-intent", message: "PDF/A recommends/requires /OutputIntents" })
+                    }
+                },
+                _ => (),
+            }
+        },
+        Option.None => (),
+    }
+    issues
+}

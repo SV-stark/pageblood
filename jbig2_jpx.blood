@@ -1248,6 +1248,29 @@ fn decode_jbig2_symbol_dict(data: [u8], widths: [u64], heights: [u64], template:
     syms
 }
 
+// Compose a JBIG2 text region from decoded dictionary symbols and (sym_idx, x, y) placements.
+pub fn decode_jbig2_text_region(
+    width: u64,
+    height: u64,
+    syms: [Jbig2Symbol],
+    placements: [(u64, i64, i64)],
+    comb_op: u8,
+) -> Vec<u8> {
+    let stride = (width + 7) / 8
+    let dst: Vec<u8> = Vec.with_capacity<u8>(stride * height)
+    let i: u64 = 0
+    while i < stride * height { dst.push(0u8); i = i + 1 }
+    let pi: u64 = 0
+    while pi < placements.len() {
+        let (sidx, px, py) = placements[pi]
+        if sidx < syms.len() {
+            jbig2_blit_symbol(mut dst, width, height, syms[sidx], px, py, comb_op)
+        }
+        pi = pi + 1
+    }
+    dst
+}
+
 // Composes a decoded JBIG2 symbol onto a destination 1-bpp page bitmap using OR/XOR/REPLACE.
 fn jbig2_blit_symbol(
     mut dst: Vec<u8>, dst_w: u64, dst_h: u64,
