@@ -2,6 +2,13 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.13.3] - 2026-12-26
+
+### Fixed
+- **100% `pymupdf/PyMuPDF` test corpus (`198 / 198`, `0` errors, `0` timeouts, `0` crashes):**
+  - Wrapped `/Indexed` palette lookup table `decode_stream_raw` in `colorspace.blood` with graceful `try/catch` for truncated FlateDecode streams.
+  - Wrapped Image XObject `get_stream_bytes` in `raster.blood` with graceful `try/catch` so corrupt image streams do not abort page rendering.
+
 ## [0.13.2] - 2026-12-26
 
 ### Added

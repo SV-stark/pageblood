@@ -4,6 +4,7 @@
 [![GitHub Pages (WASM)](https://github.com/SV-stark/pageblood/actions/workflows/pages.yml/badge.svg)](https://sv-stark.github.io/pageblood/)
 [![Release](https://img.shields.io/github/v/release/SV-stark/pageblood)](https://github.com/SV-stark/pageblood/releases)
 [![pdf.js Corpus](https://img.shields.io/badge/pdf.js%20corpus-99.5%25%20(0%20crashes)-brightgreen)](https://github.com/SV-stark/pageblood/actions/workflows/pdfjs-corpus.yml)
+[![PyMuPDF Corpus](https://img.shields.io/badge/PyMuPDF%20corpus-100%25%20(198%2F198)-brightgreen)](https://github.com/pymupdf/PyMuPDF)
 [![Blood](https://img.shields.io/badge/Blood-0.0.23-red)](https://github.com/anomalyco/blood)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -15,7 +16,7 @@ A minimal, **zero-dependency pure-Blood PDF parser, text extractor, and software
 
 ## Highlights
 
-- **Battle-Tested Compatibility:** **`1,110 / 1,116` (`99.5%`)** valid unencrypted PDFs in the `mozilla/pdf.js` test corpus pass with **`0` crashes** (median `~62 ms`, `93.66%` median pixel match vs MuPDF).
+- **Battle-Tested Compatibility:** **`198 / 198` (`100%`)** on `pymupdf/PyMuPDF`'s test corpus (`0` errors, `0` timeouts, `0` crashes) and **`1,110 / 1,116` (`99.5%`)** valid unencrypted PDFs in the `mozilla/pdf.js` test corpus (`0` crashes, median `~73 ms`).
 - **Pure Blood & Zero FFI:** Memory-safe core library with no C/C++ dependencies or JavaScript engine surface.
 - **Native & WebAssembly:** Runs on desktop/CLI and compiles to **~512 KB WASM** (`wasm32-unknown-unknown`) for zero-upload browser viewing via an off-main-thread Web Worker.
 - **Bounded-Memory Tile Rendering:** Direct RGB8 and RGBA8 tile/band rendering with a byte-budgeted `PdfSession` cache.

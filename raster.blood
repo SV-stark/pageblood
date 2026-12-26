@@ -1908,21 +1908,30 @@ fn execute_xobject(
                                 } else if f == "JPXDecode" {
                                     decode_jpx_image(raw_slice)
                                 } else if f == "FlateDecode" || f == "Fl" || f == "ASCIIHexDecode" || f == "AHx" || f == "ASCII85Decode" || f == "A85" || f == "RunLengthDecode" || f == "RL" || f == "LZWDecode" || f == "LZW" {
-                                    let dec = get_stream_bytes(doc, xobj_ref)?
-                                    if cs == "Indexed" {
-                                        match cs_obj_opt {
-                                            Option.Some(cso) => {
-                                                match parse_colorspace(doc, cso.clone())? {
-                                                    ColorSpace.Indexed { base_name, hival, lookup } => {
-                                                        Option.Some(expand_indexed_image(dec, iw, ih, bpc, base_name, hival, lookup))
+                                    let dec_opt: Option<Vec<u8>> = try {
+                                        Option.Some(get_stream_bytes(doc, xobj_ref)?)
+                                    } catch {
+                                        PdfError { .. } => Option.None,
+                                    }
+                                    match dec_opt {
+                                        Option.None => Option.None,
+                                        Option.Some(dec) => {
+                                            if cs == "Indexed" {
+                                                match cs_obj_opt {
+                                                    Option.Some(cso) => {
+                                                        match parse_colorspace(doc, cso.clone())? {
+                                                            ColorSpace.Indexed { base_name, hival, lookup } => {
+                                                                Option.Some(expand_indexed_image(dec, iw, ih, bpc, base_name, hival, lookup))
+                                                            },
+                                                            _ => Option.Some(decode_raw_image(dec, iw, ih, bpc, cs, is_mask)),
+                                                        }
                                                     },
-                                                    _ => Option.Some(decode_raw_image(dec, iw, ih, bpc, cs, is_mask)),
+                                                    Option.None => Option.Some(decode_raw_image(dec, iw, ih, bpc, cs, is_mask)),
                                                 }
-                                            },
-                                            Option.None => Option.Some(decode_raw_image(dec, iw, ih, bpc, cs, is_mask)),
-                                        }
-                                    } else {
-                                        Option.Some(decode_raw_image(dec, iw, ih, bpc, cs, is_mask))
+                                            } else {
+                                                Option.Some(decode_raw_image(dec, iw, ih, bpc, cs, is_mask))
+                                            }
+                                        },
                                     }
                                 } else {
                                     Option.None

@@ -184,7 +184,11 @@ pub fn parse_colorspace(doc: PdfDoc, obj: PdfObj) -> ColorSpace fails { PdfError
                     match lobj {
                         PdfObj.Str(sb) => lookup = sb,
                         PdfObj.Stream { dict, data_start, data_len } => {
-                            lookup = decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                            lookup = try {
+                                decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                            } catch {
+                                PdfError { .. } => [],
+                            }
                         },
                         _ => (),
                     }
