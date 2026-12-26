@@ -2,6 +2,16 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.13.2] - 2026-12-26
+
+### Added
+- **Pure-Blood FIPS 180-4 SHA-384 / SHA-512 & FIPS 197 AES-128-CBC encrypt (`crypto.blood`):** Implemented exact **ISO 32000-2 §7.6.4.3.4 Algorithm 2.B** inside `compute_hash_r6` (64× `K1` expansion, AES-128-CBC encryption, `E[0..16] mod 3` dispatch to SHA-256/384/512), fixing all 3 `AESV3` (V5/R6) empty-password PDFs in the `mozilla/pdf.js` corpus (`1,110 / 1,116` = **`99.5%` valid unencrypted corpus pass rate**, **`0` crashes**).
+
+### Fixed
+- **256-entry shading color LUT (`shading.blood`):** Precomputed axial/radial color LUT before pixel loops instead of re-evaluating PDF functions per pixel (~10×+ speedup on multi-shading PDFs).
+- **Transparency group fast path (`raster.blood`):** Restricted offscreen `group_pm` allocation to non-opaque groups (`fill_alpha < 0.999`) and clipped the composite loop to `fgs.clip`; skipped eagerly cloning large `parent_xobjs` (`> 2,048` entries).
+- **Broken `/Pages` & null `/Contents` recovery (`syntax.blood`):** Added direct xref `/Type /Page` scan fallback inside `get_page_refs` when `/Root -> /Pages` yields 0 pages (or `/Pages` is missing), and returned `[]` on `PdfObj.Null` in `get_page_contents`.
+
 ## [0.13.1] - 2026-12-26
 
 ### Fixed

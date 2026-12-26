@@ -1308,13 +1308,40 @@ pub fn get_page_refs(doc: PdfDoc) -> Vec<ObjRef> fails { PdfError } {
                         Option.Some(pages_ref) => {
                             collect_pages(doc, pages_ref, mut pages, 0)?
                         },
-                        Option.None => fail PdfError { msg: "catalog missing /Pages", at: 0 },
+                        Option.None => (),
                     }
                 },
                 _ => fail PdfError { msg: "catalog not a dict", at: 0 },
             }
         },
         Option.None => fail PdfError { msg: "trailer missing /Root", at: 0 },
+    }
+    // Fallback: if /Root -> /Pages yielded 0 pages (broken/missing /Pages node),
+    // scan xref for any /Type /Page dictionaries directly.
+    if pages.len() == 0 {
+        let xn: u64 = 1
+        while xn < doc.xref.len() && xn < 200_000 {
+            match doc.xref[xn] {
+                XRefEntry.InUse { offset: _, gen } => {
+                    let obj_opt: Option<PdfObj> = try { Option.Some(get_object(doc, xn)?) } catch { PdfError { .. } => Option.None }
+                    match obj_opt {
+                        Option.Some(PdfObj.Dict(pd)) => {
+                            match dict_get_name(pd, "Type") {
+                                Option.Some(t) => {
+                                    if t == "Page" {
+                                        pages.push(ObjRef { num: xn, gen: gen })
+                                    }
+                                },
+                                Option.None => (),
+                            }
+                        },
+                        _ => (),
+                    }
+                },
+                _ => (),
+            }
+            xn = xn + 1
+        }
     }
     pages
 }
@@ -1386,6 +1413,7 @@ pub fn get_page_contents(doc: PdfDoc, page_dict: [DictEntry]) -> Vec<u8> fails {
                     }
                     return std.bytes.Bytes.into_vec(move out)
                 },
+                PdfObj.Null => return [],
                 _ => fail PdfError { msg: "unexpected /Contents type", at: 0 },
             }
         },

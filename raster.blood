@@ -2053,7 +2053,7 @@ fn execute_xobject(
                         let (ff, fg, fx) = load_resources_from_dict(doc, dict)?
                         let use_fonts = if ff.len() > 0 { ff } else { parent_fonts.to_vec() }
                         let use_gs = if fg.len() > 0 { fg } else { parent_gs_list.to_vec() }
-                        let use_xobjs = if fx.len() > 0 { fx } else { parent_xobjs.to_vec() }
+                        let use_xobjs = if fx.len() > 0 { fx } else if parent_xobjs.len() <= 2048 { parent_xobjs.to_vec() } else { [] }
                         let fshadings = load_shadings_from_dict(doc, dict)?
                         // Transparency group (/Group << /S /Transparency >>) & /SMask compositing
                         let is_trans_group = match dict_get(dict, "Group") {
@@ -2068,14 +2068,18 @@ fn execute_xobject(
                             },
                             Option.None => false,
                         }
-                        if is_trans_group && pm.channels == 3 && pm.width <= 4096 && pm.height <= 4096 {
+                        if is_trans_group && fgs.fill_alpha < 0.999 && pm.channels == 3 && pm.width <= 4096 && pm.height <= 4096 {
                             let group_pm = pixmap_white(pm.width, pm.height)
                             execute_content_stream(doc, mut group_pm, stream_bytes, fgs, use_fonts, use_gs, use_xobjs, fshadings, mut cache, viewport, depth + 1)?
-                            let alpha = if fgs.fill_alpha < 1.0 { fgs.fill_alpha } else { 1.0 }
-                            let y: u64 = 0
-                            while y < pm.height {
-                                let x: u64 = 0
-                                while x < pm.width {
+                            let alpha = fgs.fill_alpha
+                            let gy0 = if fgs.clip.y0 > 0.0 { fgs.clip.y0.to_u64() } else { 0 }
+                            let gx0 = if fgs.clip.x0 > 0.0 { fgs.clip.x0.to_u64() } else { 0 }
+                            let gy1 = if fgs.clip.y1 < pm.height.to_f64() { fgs.clip.y1.to_u64() + 1 } else { pm.height }
+                            let gx1 = if fgs.clip.x1 < pm.width.to_f64() { fgs.clip.x1.to_u64() + 1 } else { pm.width }
+                            let y = gy0
+                            while y < gy1 && y < pm.height {
+                                let x = gx0
+                                while x < gx1 && x < pm.width {
                                     let idx = (y * pm.width + x) * 3
                                     let sr = group_pm.rgb[idx].to_f64() / 255.0
                                     let sg = group_pm.rgb[idx + 1].to_f64() / 255.0

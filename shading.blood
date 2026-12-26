@@ -200,6 +200,15 @@ pub fn render_shading(
     let y0_u = if gs.clip.y0 > 0.0 { gs.clip.y0.to_u64() } else { 0 }
     let x1_u = if gs.clip.x1 < pm.width.to_f64() { gs.clip.x1.to_u64() } else { pm.width }
     let y1_u = if gs.clip.y1 < pm.height.to_f64() { gs.clip.y1.to_u64() } else { pm.height }
+    // Precompute a 256-entry color LUT so per-pixel shading never re-evaluates PDF functions.
+    let lut: Vec<Color> = Vec.with_capacity<Color>(256)
+    let li: u64 = 0
+    while li < 256 {
+        let lt = li.to_f64() / 255.0
+        let lcomps = eval_pdf_function(doc, func_obj.clone(), lt)?
+        lut.push(cs_eval_color(cs, lcomps))
+        li = li + 1
+    }
     if stype == 2 && coords.len() >= 4 {
         let ax0 = coords[0]
         let ay0 = coords[1]
@@ -223,8 +232,8 @@ pub fn render_shading(
                     if !extend1 { px = px + 1; continue }
                     t = 1.0
                 }
-                let comps = eval_pdf_function(doc, func_obj.clone(), t)?
-                let col = cs_eval_color(cs, comps)
+                let lut_i = (t * 255.0 + 0.5).to_u64()
+                let col = lut[if lut_i > 255 { 255 } else { lut_i }]
                 blend_pixel_clipped(mut pm, px, py, col, gs.fill_alpha, gs.clip)
                 px = px + 1
             }
@@ -274,8 +283,8 @@ pub fn render_shading(
                             if !extend1 { px = px + 1; continue }
                             t = 1.0
                         }
-                        let comps = eval_pdf_function(doc, func_obj.clone(), t)?
-                        let col = cs_eval_color(cs, comps)
+                        let lut_i = (t * 255.0 + 0.5).to_u64()
+                        let col = lut[if lut_i > 255 { 255 } else { lut_i }]
                         blend_pixel_clipped(mut pm, px, py, col, gs.fill_alpha, gs.clip)
                     },
                     Option.None => (),
