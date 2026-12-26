@@ -1099,6 +1099,9 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                         let fname = fd[fi].key.clone()
                                         let fobj = resolve(doc, fd[fi].val.clone())?
                                         let loaded_ttf: Option<TtfFont> = Option.None
+                                        let cff_b: Vec<u8> = []
+                                        let cff_off: u64 = 0
+                                        let t1_b: Vec<u8> = []
                                         let is_cid = false
                                         let cid_map: Vec<u8> = []
                                         let tounicode_opt: Option<ToUnicodeMap> = Option.None
@@ -1157,6 +1160,25 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                                                     },
                                                                                                     Option.None => (),
                                                                                                 }
+                                                                                                if loaded_ttf.is_none() {
+                                                                                                    match dict_get(fdd, "FontFile3") {
+                                                                                                        Option.Some(ff3) => {
+                                                                                                            try {
+                                                                                                                let fb3 = get_stream_bytes(doc, ff3.clone())?
+                                                                                                                match cff_find_charstrings_offset(fb3) {
+                                                                                                                    Option.Some(off) => {
+                                                                                                                        cff_off = off
+                                                                                                                        cff_b = fb3
+                                                                                                                    },
+                                                                                                                    Option.None => (),
+                                                                                                                }
+                                                                                                            } catch {
+                                                                                                                PdfError { .. } => (),
+                                                                                                            }
+                                                                                                        },
+                                                                                                        Option.None => (),
+                                                                                                    }
+                                                                                                }
                                                                                             },
                                                                                             _ => (),
                                                                                         }
@@ -1214,10 +1236,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                             },
                                             _ => (),
                                         }
-                                        let cff_b: Vec<u8> = []
-                                        let cff_off: u64 = 0
-                                        let t1_b: Vec<u8> = []
-                                        if loaded_ttf.is_none() {
+                                        if loaded_ttf.is_none() && cff_b.len() == 0 {
                                             match resolve(doc, fd[fi].val.clone())? {
                                                 PdfObj.Dict(fdef_c) => {
                                                     match dict_get(fdef_c, "FontDescriptor") {
@@ -1668,18 +1687,37 @@ fn draw_text_bytes(
             // Try embedded CFF (FontFile3) Type 2 or Type 1 (FontFile) charstrings; fall back to vector stroke font.
             let use_cff = fentry.cff_bytes.len() > 0 && fentry.cff_cs_off > 0
             let use_t1 = !use_cff && fentry.type1_bytes.len() > 0
+            let cff_cs_opt: Option<CffIndex> = if use_cff { parse_cff_index(fentry.cff_bytes, fentry.cff_cs_off) } else { Option.None }
+            let cff_charset_opt: Option<u64> = if use_cff && fentry.is_cid { cff_find_charset_offset(fentry.cff_bytes) } else { Option.None }
             let fsize = gs.font_size
             let hscale = gs.horiz_scale / 100.0
             let sw = fsize * 0.09
             if sw < 0.8 { sw = 0.8 }
+            let step: u64 = if fentry.is_cid { 2 } else { 1 }
             let i: u64 = 0
-            while i < raw.len() {
-                let code = raw[i].to_u64()
+            while i + step <= raw.len() {
+                let code: u64 = if fentry.is_cid {
+                    (raw[i].to_u64() << 8) | raw[i + 1].to_u64()
+                } else {
+                    raw[i].to_u64()
+                }
                 let drawn_cff = false
                 if use_cff && gs.render_mode != 3 {
-                    match parse_cff_index(fentry.cff_bytes, fentry.cff_cs_off) {
+                    match cff_cs_opt {
                         Option.Some(cs_idx) => {
-                            let gid = if code >= 32 { code - 31 } else { 0 }
+                            let gid: u64 = if fentry.is_cid {
+                                match cff_charset_opt {
+                                    Option.Some(cs_off) => {
+                                        match cff_lookup_gid_by_cid(fentry.cff_bytes, cs_off, cs_idx.count, code) {
+                                            Option.Some(g) => g,
+                                            Option.None => if code >= 32 { code - 31 } else { 0 },
+                                        }
+                                    },
+                                    Option.None => if code >= 32 { code - 31 } else { 0 },
+                                }
+                            } else {
+                                if code >= 32 { code - 31 } else { 0 }
+                            }
                             match cff_index_item(cs_idx, gid) {
                                 Option.Some((cs_s, cs_e)) => {
                                     if cs_e <= fentry.cff_bytes.len() {
@@ -1727,7 +1765,12 @@ fn draw_text_bytes(
                     }
                 }
                 let (raw_segs, adv) = stroke_font_glyph(code)
-                if fentry.widths.len() > 0 && code >= fentry.first_char {
+                if fentry.is_cid {
+                    match fentry.cid_widths.lookup(code) {
+                        Option.Some(cw) => { if cw > 0.0 { adv = cw / 1000.0 } },
+                        Option.None => (),
+                    }
+                } else if fentry.widths.len() > 0 && code >= fentry.first_char {
                     let wi = code - fentry.first_char
                     if wi < fentry.widths.len() && fentry.widths[wi] > 0.0 {
                         adv = fentry.widths[wi] / 1000.0
@@ -1751,7 +1794,7 @@ fn draw_text_bytes(
                 let ws = if code == 32 { gs.word_space } else { 0.0 }
                 let tx = (adv * fsize + gs.char_space + ws) * hscale
                 tm = mat_mul(Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: tx, f: 0.0 }, tm)
-                i = i + 1
+                i = i + step
             }
             return tm
         },

@@ -258,8 +258,8 @@ pub fn decode_type2_charstring(cs: [u8]) -> Vec<(f64, f64, f64, f64)> {
     segs
 }
 
-// Parse a CFF font binary and locate its TopDict CharStrings offset (dict op 17).
-pub fn cff_find_charstrings_offset(d: [u8]) -> Option<u64> {
+// Parse a CFF font binary and locate its TopDict op offset (e.g. 17 = CharStrings, 15 = charset).
+fn cff_find_topdict_op(d: [u8], target_op: u64) -> Option<u64> {
     if d.len() < 4 { return Option.None }
     let hdr_size = d[2].to_u64()
     let name_idx = parse_cff_index(d, hdr_size)?
@@ -299,9 +299,10 @@ pub fn cff_find_charstrings_offset(d: [u8]) -> Option<u64> {
                 p = p + 1
                 if (nb & 0x0F) == 0x0F || ((nb >> 4) & 0x0F) == 0x0F { break }
             }
-        } else if b0 == 17 {
+        } else if b0 == target_op {
             if stack.len() > 0 {
-                return Option.Some(stack[stack.len() - 1].to_u64())
+                let v = stack[stack.len() - 1]
+                if v >= 0 { return Option.Some(v.to_u64()) }
             }
             stack.clear()
         } else if b0 == 12 {
@@ -310,6 +311,59 @@ pub fn cff_find_charstrings_offset(d: [u8]) -> Option<u64> {
         } else {
             stack.clear()
         }
+    }
+    Option.None
+}
+
+pub fn cff_find_charstrings_offset(d: [u8]) -> Option<u64> {
+    cff_find_topdict_op(d, 17)
+}
+
+pub fn cff_find_charset_offset(d: [u8]) -> Option<u64> {
+    cff_find_topdict_op(d, 15)
+}
+
+// Look up a CFF glyph ID (GID) from a CID/SID using the CFF charset table (Formats 0, 1, 2).
+pub fn cff_lookup_gid_by_cid(d: [u8], charset_off: u64, num_glyphs: u64, cid: u64) -> Option<u64> {
+    if cid == 0 { return Option.Some(0) }
+    if charset_off >= d.len() || num_glyphs <= 1 { return Option.None }
+    let fmt = d[charset_off].to_u64()
+    let p = charset_off + 1
+    let gid: u64 = 1
+    if fmt == 0 {
+        while gid < num_glyphs && p + 1 < d.len() {
+            let sid = (d[p].to_u64() << 8) | d[p + 1].to_u64()
+            if sid == cid { return Option.Some(gid) }
+            p = p + 2
+            gid = gid + 1
+        }
+        return Option.None
+    } else if fmt == 1 {
+        while gid < num_glyphs && p + 2 < d.len() {
+            let first = (d[p].to_u64() << 8) | d[p + 1].to_u64()
+            let nleft = d[p + 2].to_u64()
+            p = p + 3
+            if cid >= first && cid <= first + nleft {
+                let g = gid + (cid - first)
+                if g < num_glyphs { return Option.Some(g) }
+                return Option.None
+            }
+            gid = gid + nleft + 1
+        }
+        return Option.None
+    } else if fmt == 2 {
+        while gid < num_glyphs && p + 3 < d.len() {
+            let first = (d[p].to_u64() << 8) | d[p + 1].to_u64()
+            let nleft = (d[p + 2].to_u64() << 8) | d[p + 3].to_u64()
+            p = p + 4
+            if cid >= first && cid <= first + nleft {
+                let g = gid + (cid - first)
+                if g < num_glyphs { return Option.Some(g) }
+                return Option.None
+            }
+            gid = gid + nleft + 1
+        }
+        return Option.None
     }
     Option.None
 }
