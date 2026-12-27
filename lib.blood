@@ -1092,3 +1092,345 @@ test "session_compile_page caches display list" {
     let pm = pixmap_white(100, 100)
     assert session_replay_display_list(sess, 0, mut pm, ClipRect { x0: 0.0, y0: 0.0, x1: 100.0, y1: 100.0 })
 }
+
+test "arabic lam-alef ligatures, icc curv gamma, and cff subr bias" {
+    let lig = shape_arabic_lam_alef_ligatures([0x0644, 0x0627, 0x0644, 0x0623])
+    assert lig.len() == 2 && lig[0] == 0xFEFB && lig[1] == 0xFEF7
+    assert cff_subr_bias(100) == 107 && cff_subr_bias(2000) == 1131 && cff_subr_bias(40000) == 32768
+    assert parse_icc_curv_gamma([0u8, 1u8, 2u8]) == 1.0
+    // Minimal synthetic ICC profile with 1 'rTRC' curv tag gamma=2.2 (0x0233)
+    let icc: Vec<u8> = []
+    let k: u64 = 0
+    while k < 158 { icc.push(0); k = k + 1 }
+    icc[131] = 1
+    icc[132] = 0x72; icc[133] = 0x54; icc[134] = 0x52; icc[135] = 0x43 // 'rTRC'
+    icc[139] = 144 // offset 144
+    icc[143] = 14  // len 14
+    icc[144] = 0x63; icc[145] = 0x75; icc[146] = 0x72; icc[147] = 0x76 // 'curv'
+    icc[155] = 1   // count = 1
+    icc[156] = 0x02; icc[157] = 0x33 // gamma ~ 2.199
+    let g = parse_icc_curv_gamma(icc)
+    assert g > 2.15 && g < 2.25
+}
+
+test "icc mft tag, type1 subrs, and arabic diacritics" {
+    let icc: Vec<u8> = []
+    let k: u64 = 0
+    while k < 152 { icc.push(0); k = k + 1 }
+    icc[131] = 1
+    icc[132] = 0x41; icc[133] = 0x32; icc[134] = 0x42; icc[135] = 0x30 // 'A2B0'
+    icc[139] = 144; icc[143] = 8
+    icc[144] = 0x6D; icc[145] = 0x66; icc[146] = 0x74; icc[147] = 0x32 // 'mft2'
+    assert parse_icc_mft_tag_kind(icc) == 2
+    assert is_arabic_diacritic(0x064E) && !is_arabic_diacritic(0x0627)
+    let sub0: Vec<u8> = [14]
+    let (_, adv) = decode_type1_charstring_with_subrs([139, 10, 14], [sub0], 0)
+    assert adv >= 0.0
+}
+
+test "pdf permission bits and v5 owner/perms verification" {
+    let perms = decode_pdf_permissions(0b1111_0011_1100)
+    assert perms.can_print && perms.can_modify && perms.can_copy && perms.can_annotate
+    assert perms.can_fill_forms && perms.can_extract_a11y && perms.can_assemble && perms.can_print_high_res
+    let denied = decode_pdf_permissions(0)
+    assert !denied.can_print && !denied.can_copy
+    let pblk: Vec<u8> = [0,0,0,0,0,0,0,0,0, 97,100,98, 0,0,0,0]
+    assert verify_pdf_v5_perms_magic(pblk)
+    assert !verify_pdf_v5_perms_magic([0,1,2])
+    let salt: Vec<u8> = [1,2,3,4,5,6,7,8]
+    let u_ent: Vec<u8> = []
+    let i: u64 = 0
+    while i < 48 { u_ent.push(0); i = i + 1 }
+    let exp = compute_hash_r6([112,119], salt, u_ent)
+    let o_ent = exp[0..32].to_vec()
+    i = 0
+    while i < 8 { o_ent.push(salt[i]); i = i + 1 }
+    assert verify_pdf_v5_owner_password([112,119], o_ent, u_ent, 6)
+    assert !verify_pdf_v5_owner_password([120], o_ent, u_ent, 6)
+}
+
+test "apply_clip_mask_restore and icc mft1 lut eval" {
+    let saved = pixmap_white(2, 2)
+    let pm = Pixmap { width: 2, height: 2, channels: 3, rgb: [0,0,0, 0,0,0, 0,0,0, 0,0,0] }
+    let mask = ClipMask { width: 2, height: 2, alpha: [255, 0, 128, 255] }
+    apply_clip_mask_restore(mut pm, saved, mask)
+    assert pm.rgb[0] == 0 && pm.rgb[3] == 255 && pm.rgb[6] > 100 && pm.rgb[6] < 155
+    assert eval_icc_mft1_lut_rgb([0u8, 1u8], 0.5, 0.5, 0.5).is_none()
+}
+
+test "icc mft2 lut and otf gsub/gpos table locator" {
+    assert eval_icc_mft2_lut_rgb([0u8, 1u8], 0.5, 0.5, 0.5).is_none()
+    let (gs0, gp0) = otf_find_gsub_gpos_tables([0u8, 1u8, 2u8])
+    assert gs0.is_none() && gp0.is_none()
+    // Synthetic SFNT header with 2 tables: GSUB @ 44 (len 10) and GPOS @ 54 (len 12)
+    let sfnt: Vec<u8> = []
+    let k: u64 = 0
+    while k < 66 { sfnt.push(0); k = k + 1 }
+    sfnt[5] = 2
+    sfnt[12] = 0x47; sfnt[13] = 0x53; sfnt[14] = 0x55; sfnt[15] = 0x42
+    sfnt[23] = 44; sfnt[27] = 10
+    sfnt[28] = 0x47; sfnt[29] = 0x50; sfnt[30] = 0x4F; sfnt[31] = 0x53
+    sfnt[39] = 54; sfnt[43] = 12
+    let (gs1, gp1) = otf_find_gsub_gpos_tables(sfnt)
+    assert gs1.is_some() && gp1.is_some()
+}
+
+test "apply_clip_mask_restore_at and otf feature/lookup readers" {
+    let pm = Pixmap { width: 4, height: 2, channels: 3, rgb: [10,10,10, 20,20,20, 30,30,30, 40,40,40, 50,50,50, 60,60,60, 70,70,70, 80,80,80] }
+    let saved = Pixmap { width: 2, height: 1, channels: 3, rgb: [200,200,200, 210,210,210] }
+    let mask = ClipMask { width: 2, height: 1, alpha: [255, 0] }
+    apply_clip_mask_restore_at(mut pm, saved, mask, 1, 1)
+    // (0,0) untouched, (1,1) inside mask stays 60, (2,1) outside mask restored to 210
+    assert pm.rgb[0] == 10 && pm.rgb[(1 * 4 + 1) * 3] == 60 && pm.rgb[(1 * 4 + 2) * 3] == 210
+    // Synthetic SFNT with GSUB at 32 (len 26): featureListOffset=10 ('liga'), lookupListOffset=18 (count=1)
+    let sfnt: Vec<u8> = []
+    let k: u64 = 0
+    while k < 58 { sfnt.push(0); k = k + 1 }
+    sfnt[5] = 1
+    sfnt[12] = 0x47; sfnt[13] = 0x53; sfnt[14] = 0x55; sfnt[15] = 0x42
+    sfnt[23] = 32; sfnt[27] = 26
+    sfnt[33] = 1 // majorVersion = 1
+    sfnt[39] = 10 // featureListOffset = 10 -> 42
+    sfnt[41] = 18 // lookupListOffset = 18 -> 50
+    sfnt[43] = 1 // featureCount = 1
+    sfnt[44] = 0x6C; sfnt[45] = 0x69; sfnt[46] = 0x67; sfnt[47] = 0x61 // 'liga'
+    sfnt[51] = 1 // lookupCount = 1
+    let tags = otf_read_feature_tags(sfnt, false)
+    assert tags.len() == 1 && tags[0] == "liga"
+    assert otf_read_lookup_count(sfnt, false) == 1
+    assert otf_read_lookup_count(sfnt, true) == 0
+}
+
+test "icc rgb matrix parser and otf gsub single substitution" {
+    // Synthetic ICC profile with rXYZ/gXYZ/bXYZ identity matrix (1.0 in s15Fixed16 = 0x00010000)
+    let icc: Vec<u8> = []
+    let k: u64 = 0
+    while k < 228 { icc.push(0); k = k + 1 }
+    icc[131] = 3 // tagCount = 3
+    // tag 0: rXYZ @ 168 (len 20)
+    icc[132] = 0x72; icc[133] = 0x58; icc[134] = 0x59; icc[135] = 0x5A; icc[139] = 168; icc[143] = 20
+    icc[168] = 0x58; icc[169] = 0x59; icc[170] = 0x5A; icc[171] = 0x20; icc[177] = 1 // X=1.0
+    // tag 1: gXYZ @ 188 (len 20)
+    icc[144] = 0x67; icc[145] = 0x58; icc[146] = 0x59; icc[147] = 0x5A; icc[151] = 188; icc[155] = 20
+    icc[188] = 0x58; icc[189] = 0x59; icc[190] = 0x5A; icc[191] = 0x20; icc[201] = 1 // Y=1.0
+    // tag 2: bXYZ @ 208 (len 20)
+    icc[156] = 0x62; icc[157] = 0x58; icc[158] = 0x59; icc[159] = 0x5A; icc[163] = 208; icc[167] = 20
+    icc[208] = 0x58; icc[209] = 0x59; icc[210] = 0x5A; icc[211] = 0x20; icc[225] = 1 // Z=1.0
+    match parse_icc_rgb_matrix(icc) {
+        Option.Some(m) => assert m.len() == 9 && m[0] > 0.99 && m[4] > 0.99 && m[8] > 0.99,
+        Option.None => assert false,
+    }
+    // Synthetic SFNT with GSUB LookupType 1 Format 1: gid 5 -> gid 7 (delta +2) and Script 'latn'
+    let sfnt: Vec<u8> = []
+    k = 0
+    while k < 76 { sfnt.push(0); k = k + 1 }
+    sfnt[5] = 1
+    sfnt[12] = 0x47; sfnt[13] = 0x53; sfnt[14] = 0x55; sfnt[15] = 0x42
+    sfnt[23] = 32; sfnt[27] = 44
+    sfnt[33] = 1 // majorVersion
+    sfnt[37] = 10 // scriptListOffset -> 42
+    sfnt[41] = 18 // lookupListOffset -> 50
+    sfnt[43] = 1 // scriptCount
+    sfnt[44] = 0x6C; sfnt[45] = 0x61; sfnt[46] = 0x74; sfnt[47] = 0x6E // 'latn'
+    sfnt[51] = 1 // lookupCount = 1
+    sfnt[53] = 4 // lookup[0] -> 54
+    sfnt[55] = 1 // lookupType = 1 (SingleSubst)
+    sfnt[59] = 1 // subTableCount = 1
+    sfnt[61] = 8 // subTable[0] -> 62
+    sfnt[63] = 1 // substFormat = 1
+    sfnt[65] = 6 // coverageOffset -> 68
+    sfnt[67] = 2 // deltaGlyphID = +2
+    sfnt[69] = 1 // coverageFormat = 1
+    sfnt[71] = 1 // glyphCount = 1
+    sfnt[73] = 5 // glyph[0] = 5
+    let stags = otf_read_script_tags(sfnt, false)
+    assert stags.len() == 1 && stags[0] == "latn"
+    assert otf_apply_gsub_single_subst(sfnt, 5) == 7
+    assert otf_apply_gsub_single_subst(sfnt, 9) == 9
+}
+
+test "eval_icc_rgb_with_profile, tt_run_font_programs, gsub ligature & gpos xadv" {
+    let c = eval_icc_rgb_with_profile([0u8, 1u8], 0.5, 0.25, 0.75)
+    assert c.r > 0.49 && c.g > 0.24 && c.b > 0.74
+    let cvt_out = tt_run_font_programs([], [], [100i64, 200i64])
+    assert cvt_out.len() == 2 && cvt_out[0] == 100 && cvt_out[1] == 200
+    // Synthetic SFNT with GSUB LookupType 4 Format 1: (gid 1, gid 2) -> gid 99
+    let sfnt: Vec<u8> = []
+    let k: u64 = 0
+    while k < 92 { sfnt.push(0); k = k + 1 }
+    sfnt[5] = 1
+    sfnt[12] = 0x47; sfnt[13] = 0x53; sfnt[14] = 0x55; sfnt[15] = 0x42
+    sfnt[23] = 32; sfnt[27] = 60
+    sfnt[33] = 1
+    sfnt[41] = 10 // lookupListOffset -> 42
+    sfnt[43] = 1 // lookupCount = 1
+    sfnt[45] = 4 // lookup[0] -> 46
+    sfnt[47] = 4 // lookupType = 4 (LigatureSubst)
+    sfnt[51] = 1 // subTableCount = 1
+    sfnt[53] = 8 // subTable[0] -> 54
+    sfnt[55] = 1 // substFormat = 1
+    sfnt[57] = 8 // coverageOffset -> 62
+    sfnt[59] = 1 // ligatureSetCount = 1
+    sfnt[61] = 14 // ligatureSet[0] -> 68
+    sfnt[63] = 1 // coverageFormat = 1
+    sfnt[65] = 1 // glyphCount = 1
+    sfnt[67] = 1 // glyph[0] = 1
+    sfnt[69] = 1 // ligatureCount = 1
+    sfnt[71] = 4 // ligature[0] -> 72
+    sfnt[73] = 99 // ligatureGlyph = 99
+    sfnt[75] = 2 // componentCount = 2
+    sfnt[77] = 2 // componentGlyphIDs[0] = 2
+    let lg = otf_apply_gsub_ligature(sfnt, [1u64, 2u64, 3u64])
+    assert lg.len() == 2 && lg[0] == 99 && lg[1] == 3
+    // Synthetic SFNT with GPOS LookupType 1 Format 1: gid 4 -> XAdvance = +50
+    let gsfnt: Vec<u8> = []
+    k = 0
+    while k < 76 { gsfnt.push(0); k = k + 1 }
+    gsfnt[5] = 1
+    gsfnt[12] = 0x47; gsfnt[13] = 0x50; gsfnt[14] = 0x4F; gsfnt[15] = 0x53
+    gsfnt[23] = 32; gsfnt[27] = 44
+    gsfnt[33] = 1
+    gsfnt[41] = 10 // lookupListOffset -> 42
+    gsfnt[43] = 1 // lookupCount = 1
+    gsfnt[45] = 4 // lookup[0] -> 46
+    gsfnt[47] = 1 // lookupType = 1 (SinglePos)
+    gsfnt[51] = 1 // subTableCount = 1
+    gsfnt[53] = 8 // subTable[0] -> 54
+    gsfnt[55] = 1 // posFormat = 1
+    gsfnt[57] = 8 // coverageOffset -> 62
+    gsfnt[59] = 4 // valueFormat = 0x0004 (XAdvance)
+    gsfnt[61] = 50 // XAdvance = +50
+    gsfnt[63] = 1 // coverageFormat = 1
+    gsfnt[65] = 1 // glyphCount = 1
+    gsfnt[67] = 4 // glyph[0] = 4
+    assert otf_read_gpos_single_xadv(gsfnt, 4) == 50
+    assert otf_read_gpos_single_xadv(gsfnt, 9) == 0
+}
+
+test "gsub multiple subst, gpos pair kerning, and ttf fdef/call" {
+    // GSUB LookupType 2 Format 1: gid 3 -> [10, 11]
+    let msfnt: Vec<u8> = []
+    let k: u64 = 0
+    while k < 80 { msfnt.push(0); k = k + 1 }
+    msfnt[5] = 1
+    msfnt[12] = 0x47; msfnt[13] = 0x53; msfnt[14] = 0x55; msfnt[15] = 0x42
+    msfnt[23] = 32; msfnt[27] = 48
+    msfnt[33] = 1
+    msfnt[41] = 10 // lookupListOffset -> 42
+    msfnt[43] = 1
+    msfnt[45] = 4 // lookup[0] -> 46
+    msfnt[47] = 2 // lookupType = 2 (MultipleSubst)
+    msfnt[51] = 1
+    msfnt[53] = 8 // subTable[0] -> 54
+    msfnt[55] = 1 // substFormat = 1
+    msfnt[57] = 8 // coverageOffset -> 62
+    msfnt[59] = 1 // sequenceCount = 1
+    msfnt[61] = 14 // sequence[0] -> 68
+    msfnt[63] = 1; msfnt[65] = 1; msfnt[67] = 3 // coverage: [3]
+    msfnt[69] = 2; msfnt[71] = 10; msfnt[73] = 11 // sequence: [10, 11]
+    let mres = otf_apply_gsub_multiple_subst(msfnt, 3)
+    assert mres.len() == 2 && mres[0] == 10 && mres[1] == 11
+    assert otf_apply_gsub_multiple_subst(msfnt, 8).len() == 1
+    // GPOS LookupType 2 Format 1: (gid 1, gid 2) -> XAdvance = -20
+    let psfnt: Vec<u8> = []
+    k = 0
+    while k < 84 { psfnt.push(0); k = k + 1 }
+    psfnt[5] = 1
+    psfnt[12] = 0x47; psfnt[13] = 0x50; psfnt[14] = 0x4F; psfnt[15] = 0x53
+    psfnt[23] = 32; psfnt[27] = 52
+    psfnt[33] = 1
+    psfnt[41] = 10 // lookupListOffset -> 42
+    psfnt[43] = 1
+    psfnt[45] = 4 // lookup[0] -> 46
+    psfnt[47] = 2 // lookupType = 2 (PairPos)
+    psfnt[51] = 1
+    psfnt[53] = 8 // subTable[0] -> 54
+    psfnt[55] = 1 // posFormat = 1
+    psfnt[57] = 12 // coverageOffset -> 66
+    psfnt[59] = 4 // valueFormat1 = 0x0004 (XAdvance)
+    psfnt[61] = 0 // valueFormat2 = 0
+    psfnt[63] = 1 // pairSetCount = 1
+    psfnt[65] = 18 // pairSet[0] -> 72
+    psfnt[67] = 1; psfnt[69] = 1; psfnt[71] = 1 // coverage: [1]
+    psfnt[73] = 1 // pairValueCount = 1
+    psfnt[75] = 2 // secondGlyph = 2
+    psfnt[76] = 0xFF; psfnt[77] = 0xEC // -20
+    assert otf_read_gpos_pair_xadv(psfnt, 1, 2) == -20
+    assert otf_read_gpos_pair_xadv(psfnt, 1, 9) == 0
+    // TrueType fpgm FDEF 0 (ENDF) + prep CALL 0
+    let cvt = tt_run_font_programs([0xB0, 0, 0x2C, 0x2D], [0xB0, 0, 0x2B], [42i64])
+    assert cvt.len() == 1 && cvt[0] == 42
+}
+
+test "gsub alternate subst, gpos mark-to-base, and ttf shpix" {
+    // GSUB LookupType 3 Format 1: gid 2 -> alternates [20, 21]
+    let asfnt: Vec<u8> = []
+    let k: u64 = 0
+    while k < 80 { asfnt.push(0); k = k + 1 }
+    asfnt[5] = 1
+    asfnt[12] = 0x47; asfnt[13] = 0x53; asfnt[14] = 0x55; asfnt[15] = 0x42
+    asfnt[23] = 32; asfnt[27] = 48
+    asfnt[33] = 1
+    asfnt[41] = 10 // lookupListOffset -> 42
+    asfnt[43] = 1
+    asfnt[45] = 4 // lookup[0] -> 46
+    asfnt[47] = 3 // lookupType = 3 (AlternateSubst)
+    asfnt[51] = 1
+    asfnt[53] = 8 // subTable[0] -> 54
+    asfnt[55] = 1 // substFormat = 1
+    asfnt[57] = 8 // coverageOffset -> 62
+    asfnt[59] = 1 // alternateSetCount = 1
+    asfnt[61] = 14 // alternateSet[0] -> 68
+    asfnt[63] = 1; asfnt[65] = 1; asfnt[67] = 2 // coverage: [2]
+    asfnt[69] = 2; asfnt[71] = 20; asfnt[73] = 21 // alternates: [20, 21]
+    assert otf_apply_gsub_alternate_subst(asfnt, 2, 1) == 21
+    assert otf_apply_gsub_alternate_subst(asfnt, 5, 0) == 5
+    // GPOS LookupType 4 Format 1: mark gid 10 (anchor 10, 5) on base gid 1 (anchor 40, 25) -> dx=30, dy=20
+    let msfnt: Vec<u8> = []
+    k = 0
+    while k < 108 { msfnt.push(0); k = k + 1 }
+    msfnt[5] = 1
+    msfnt[12] = 0x47; msfnt[13] = 0x50; msfnt[14] = 0x4F; msfnt[15] = 0x53
+    msfnt[23] = 32; msfnt[27] = 76
+    msfnt[33] = 1
+    msfnt[41] = 10 // lookupListOffset -> 42
+    msfnt[43] = 1
+    msfnt[45] = 4 // lookup[0] -> 46
+    msfnt[47] = 4 // lookupType = 4 (MarkBasePos)
+    msfnt[51] = 1
+    msfnt[53] = 8 // subTable[0] -> 54
+    msfnt[55] = 1 // posFormat = 1
+    msfnt[57] = 12 // markCov -> 66
+    msfnt[59] = 18 // baseCov -> 72
+    msfnt[61] = 1 // classCount = 1
+    msfnt[63] = 24 // markArray -> 78
+    msfnt[65] = 36 // baseArray -> 90
+    msfnt[67] = 1; msfnt[69] = 1; msfnt[71] = 10 // markCov: [10]
+    msfnt[73] = 1; msfnt[75] = 1; msfnt[77] = 1 // baseCov: [1]
+    msfnt[79] = 1 // markCount = 1
+    msfnt[81] = 0 // markClass = 0
+    msfnt[83] = 6 // markAnchor -> 84
+    msfnt[85] = 1; msfnt[87] = 10; msfnt[89] = 5 // anchor (10, 5)
+    msfnt[91] = 1 // baseCount = 1
+    msfnt[93] = 4 // baseAnchor -> 94
+    msfnt[95] = 1; msfnt[97] = 40; msfnt[99] = 25 // anchor (40, 25)
+    match otf_read_gpos_mark_to_base_offset(msfnt, 10, 1) {
+        Option.Some((dx, dy)) => assert dx == 30 && dy == 20,
+        Option.None => assert false,
+    }
+    // SHPIX: PUSHB[1] p=0, delta=64 -> pts_y[0] shifts from 100 to 164
+    let (_, hy) = tt_apply_instructions([0i64], [100i64], [], [0xB1, 0, 64, 0x38])
+    assert hy[0] == 164
+}
+
+test "knockout blend, gpos mark-to-mark, gsub context count, and ttf delta" {
+    let (kr, kg, kb, ka) = blend_knockout_object(BlendMode.Normal, 0.2, 0.2, 0.2, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0)
+    assert kr > 0.99 && kg < 0.01 && kb < 0.01 && ka > 0.99
+    let (kr0, _, _, _) = blend_knockout_object(BlendMode.Normal, 0.2, 0.2, 0.2, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0)
+    assert kr0 > 0.19 && kr0 < 0.21
+    assert otf_count_gsub_context_lookups([0u8, 1u8]) == 0
+    assert otf_read_gpos_mark_to_mark_offset([0u8, 1u8], 1, 2).is_none()
+    // DELTAP1 with n=0 leaves points valid and stack balanced
+    let (_, dy) = tt_apply_instructions([0i64], [50i64], [], [0xB0, 0, 0x5D])
+    assert dy[0] == 50
+}

@@ -204,3 +204,22 @@ pub fn blend_group_composite(
     let b = ((1.0 - eff_sa) * da * db + (1.0 - da) * eff_sa * sb + da * eff_sa * bb) / out_a
     (r, g, b, out_a)
 }
+
+// ISO 32000-1 §11.4.6 per-object knockout group compositing.
+// Replaces the underlying group contribution proportionally to `shape` instead of over-blending.
+pub fn blend_knockout_object(
+    mode: BlendMode,
+    dr: f64, dg: f64, db: f64, da: f64,
+    sr: f64, sg: f64, sb: f64, sa: f64,
+    shape: f64,
+) -> (f64, f64, f64, f64) {
+    if shape <= 0.0 { return (dr, dg, db, da) }
+    let (br, bg, bb) = apply_blend_mode(mode, dr, dg, db, sr, sg, sb)
+    let rem = 1.0 - shape
+    let out_a = rem * da + shape * sa
+    if out_a <= 0.000001 { return (0.0, 0.0, 0.0, 0.0) }
+    let r = (rem * da * dr + shape * sa * br) / out_a
+    let g = (rem * da * dg + shape * sa * bg) / out_a
+    let b = (rem * da * db + shape * sa * bb) / out_a
+    (r, g, b, out_a)
+}

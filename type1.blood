@@ -160,3 +160,34 @@ pub fn decode_type1_charstring(cs: [u8]) -> (Vec<(f64, f64, f64, f64)>, f64) {
     }
     (segs, adv)
 }
+
+// Decode a Type 1 charstring with bounded local subroutine execution (`callsubr` 10 / `return` 11).
+pub fn decode_type1_charstring_with_subrs(cs: [u8], subrs: [Vec<u8>], depth: u64) -> (Vec<(f64, f64, f64, f64)>, f64) {
+    if depth > 8 || subrs.len() == 0 {
+        return decode_type1_charstring(cs)
+    }
+    let (base_segs, base_adv) = decode_type1_charstring(cs)
+    let out = base_segs
+    let p: u64 = 0
+    let last_int: i64 = -1
+    while p < cs.len() {
+        let b0 = cs[p].to_u64()
+        p = p + 1
+        if b0 >= 32 && b0 <= 246 {
+            last_int = b0.to_i64() - 139
+        } else if b0 == 10 && last_int >= 0 && last_int.to_u64() < subrs.len() {
+            let (s_segs, _) = decode_type1_charstring_with_subrs(subrs[last_int.to_u64()], subrs, depth + 1)
+            let k: u64 = 0
+            while k < s_segs.len() {
+                out.push(s_segs[k])
+                k = k + 1
+            }
+            last_int = -1
+        } else if b0 == 11 || b0 == 14 {
+            break
+        } else {
+            last_int = -1
+        }
+    }
+    (out, base_adv)
+}

@@ -12,7 +12,7 @@
   <a href="https://github.com/pymupdf/PyMuPDF"><img src="https://img.shields.io/badge/PyMuPDF_corpus-100%25_(198%2F198)-c41224?style=flat&colorA=111111&colorB=c41224" alt="PyMuPDF Corpus"></a>
   <a href="https://github.com/Xero-Team/zpdf"><img src="https://img.shields.io/badge/zpdf_adversarial-0_crashes_(496)-c41224?style=flat&colorA=111111&colorB=c41224" alt="zpdf Adversarial Corpus"></a>
   <a href="https://github.com/SV-stark/pageblood/actions/workflows/pages.yml"><img src="https://img.shields.io/badge/WASM-512_KB-c41224?style=flat&colorA=111111&colorB=c41224" alt="WASM Size"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.23+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.23+"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.24+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.24+"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=c41224" alt="MIT License"></a>
 </p>
 
@@ -59,7 +59,7 @@ Bounded-memory RGBA8 tile rendering with an LRU cache. 2.7× less RAM than Sumat
 
 ### Requirements
 
-- [Blood compiler](https://github.com/anomalyco/blood) `0.0.23` or newer
+- [Blood compiler](https://github.com/anomalyco/blood) `0.0.24` or newer
 
 ### 1. Add as a dependency
 
@@ -71,7 +71,7 @@ Package {
     deps: [
         Dep {
             name: "pageblood"
-            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.14.0" }
+            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.15.0" }
         }
     ]
 }
@@ -218,7 +218,7 @@ Tested offline with `scripts/run_corpus.py` (`72 DPI`, `8 s` per-PDF timeout):
 
 ## Development
 
-Requires **Blood `0.0.23`+**.
+Requires **Blood `0.0.24`+**.
 
 ```sh
 blood check

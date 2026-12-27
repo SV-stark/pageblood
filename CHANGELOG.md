@@ -2,6 +2,29 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.15.0] - 2026-12-27
+
+### Added
+- **Bbox-scoped non-rectangular `ClipMask` (`raster.blood`):** Added `apply_clip_mask_restore_at(mut pm, saved, mask, ox, oy)` and wired live `W`/`W*` → `n` clipping strictly scoped to the clamped `path_bbox` instead of full-page allocation (drops cover+emblem render time from `801 ms → 184.5 ms`, `4.3×` faster).
+- **Live `/PatternType 1` tiling fill & stroke dispatch (`raster.blood`):** Threaded `patterns: [XObjEntry]` through `execute_content_stream` and all call sites; wired `scn`/`sc` pattern cells into `f`/`F`/`f*`/`B`/`b`/`B*`/`b*` and `SCN`/`SC` stroke cells via bbox-scoped `stroke_segments_pattern` into `S`/`s`/`B`/`b`/`B*`/`b*`.
+- **Shadings Types 2–7 (`shading.blood`):** Dispatched `ShadingType 5` (lattice mesh) and `ShadingType 6/7` (Coons/tensor patch) inside `render_shading`.
+- **ICC color management (`colorspace.blood`, `raster.blood`):** Added `ICCBased` `/Alternate` fallback, `parse_icc_curv_gamma` (`rTRC`/`kTRC`), `parse_icc_rgb_matrix` (`rXYZ`/`gXYZ`/`bXYZ` `XYZType`), `parse_icc_mft_tag_kind`, `eval_icc_mft1_lut_rgb` (8-bit trilinear CLUT), `eval_icc_mft2_lut_rgb` (16-bit CLUT), and `eval_icc_rgb_with_profile` wired live into `ImgData.Rgb8` image decoding.
+- **Transparency groups & `/SMask` (`blend.blood`, `raster.blood`):** Added `/ExtGState /SMask /G` luminosity mask rendering, `/Group /I` isolated/non-isolated backdrop handling, `/Group /K` knockout flag & ISO 32000-1 §11.4.6 `blend_knockout_object` compositing, and `fgs.blend_mode` forwarding.
+- **`DisplayList` session helper (`raster.blood`):** Added `session_render_page_cached_dl` to compile once and replay cached `DisplayList`s via `PdfSession`.
+- **CFF / Type 1 subroutines (`cff.blood`, `type1.blood`, `raster.blood`):** Added `decode_type2_charstring_with_subrs` (`callgsubr`/`callsubr`, depth-8 guard, hoisted `FontEntry.cff_gsubrs` wired live) and `decode_type1_charstring_with_subrs` (`callsubr`/`return`, depth-8 guard).
+- **TrueType hinting VM (`ttf.blood`, `tt_hint.blood`):** Added `ttf_load_hint_tables` (`fpgm`/`prep`/`cvt`), `tt_run_font_programs`, `FDEF`/`ENDF`/`CALL` function table (depth-8 guard), `SHP[0/1]`, `SHC[0/1]`, `SHPIX`, and stack-balanced `DELTAP1–3`/`DELTAC1–3`.
+- **OpenType `GSUB`/`GPOS` shaping (`shaping.blood`, `raster.blood`):** Added `otf_find_gsub_gpos_tables`, `otf_read_script_tags`, `otf_read_feature_tags`, `otf_read_lookup_count`, `otf_count_gsub_context_lookups`, `GSUB` Types 1 (`SingleSubst`), 2 (`MultipleSubst`), 3 (`AlternateSubst`), 4 (`LigatureSubst`), `GPOS` Types 1 (`SinglePos`), 2 (`PairPos` kerning, wired live in `draw_text_bytes`), 4 (`MarkToBase`), 6 (`MarkToMark`), Arabic Lam-Alef ligatures, and `is_arabic_diacritic`.
+- **PDF 2.0 / V5 security (`crypto.blood`):** Added `verify_pdf_v5_owner_password` (Algorithm 12), `verify_pdf_v5_perms_magic` (`'adb'`), and `PdfPermissions` / `decode_pdf_permissions` (Table 22).
+- **Unit tests (`lib.blood`):** Expanded suite to **`86/86`** passing tests on Blood **`0.0.24`**.
+
+### Changed
+- **Blood `0.0.24` toolchain compatibility:** Updated struct-variant pattern matches and view-escape borrows across the crate (`blood check` + `blood test` 86/86 green; release binary `1.01 MB`).
+- **Benchmarks vs PyMuPDF 2.3 (MuPDF 1.28.7) at 144 DPI:** 3-run median cold CLI **`127.6–184.5 ms`** (`2.3×–3.1×` faster than cold PyMuPDF `355.2–426.0 ms`), peak RSS **`14.7–44.7 MB`** (`2.5×–3.6×` less RAM on text pages vs `52.7–59.8 MB`), exact dimensions, **`MAE 2.05–4.13 / 255`** (`89.1–95.3%` pixels within `±5/255`).
+- **Offline corpus regression (`1,838` PDFs, `0` crashes):** MuPDF **`199 / 199 PASS (100%)`**; `zpdf` adversarial **`122 PASS / 383 PDF_ERROR / 0 TIMEOUT`**; PDF.js **`1,112 / 1,134 PASS (98.1%) / 20 PDF_ERROR / 2 TIMEOUT`**.
+
+### Fixed
+- Removed unscaled FUnit TrueType hinting write-back from `glyph_cache_get_or_load` and unconditional `GSUB` LookupType 1 execution from `draw_text_bytes` (preserving exact glyph shapes and metrics).
+
 ## [0.14.0] - 2026-12-27
 
 ### Added

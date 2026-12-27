@@ -188,10 +188,728 @@ pub fn shape_codepoints_ctl(cps: [u32]) -> Vec<u32> {
     if !has_rtl && !has_indic { return cps.to_vec() }
     let out = if has_indic { reorder_indic_prebase_matras(cps) } else { cps.to_vec() }
     if has_rtl {
-        let shaped = shape_arabic_presentation_forms(out)
+        let lig = shape_arabic_lam_alef_ligatures(out)
+        let shaped = shape_arabic_presentation_forms(lig)
         return bidi_reorder_visual(shaped)
     }
     out
+}
+
+// Collapse mandatory Arabic Lam+Alef pairs into their Unicode Presentation Form-B ligatures.
+pub fn shape_arabic_lam_alef_ligatures(cps: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(cps.len())
+    let i: u64 = 0
+    while i < cps.len() {
+        if cps[i] == 0x0644 && i + 1 < cps.len() {
+            let nxt = cps[i + 1]
+            if nxt == 0x0622 { out.push(0xFEF5); i = i + 2; continue } // LAM WITH ALEF WITH MADDA ABOVE
+            if nxt == 0x0623 { out.push(0xFEF7); i = i + 2; continue } // LAM WITH ALEF WITH HAMZA ABOVE
+            if nxt == 0x0625 { out.push(0xFEF9); i = i + 2; continue } // LAM WITH ALEF WITH HAMZA BELOW
+            if nxt == 0x0627 { out.push(0xFEFB); i = i + 2; continue } // LAM WITH ALEF
+        }
+        out.push(cps[i])
+        i = i + 1
+    }
+    out
+}
+
+// Arabic harakat / combining marks (preserved transparently during joining and bidi).
+pub fn is_arabic_diacritic(cp: u32) -> bool {
+    (cp >= 0x064B && cp <= 0x065F) || cp == 0x0670 || (cp >= 0x06D6 && cp <= 0x06ED)
+}
+
+fn otf_u16_be(d: [u8], pos: u64) -> u64 {
+    if pos + 2 > d.len() { return 0 }
+    (d[pos].to_u64() << 8) | d[pos + 1].to_u64()
+}
+
+fn otf_u32_be(d: [u8], pos: u64) -> u64 {
+    if pos + 4 > d.len() { return 0 }
+    (d[pos].to_u64() << 24) | (d[pos + 1].to_u64() << 16) | (d[pos + 2].to_u64() << 8) | d[pos + 3].to_u64()
+}
+
+// Locate OpenType `GSUB` (0x47535542) and `GPOS` (0x47504F53) table slices in an SFNT font binary.
+pub fn otf_find_gsub_gpos_tables(sfnt: [u8]) -> (Option<(u64, u64)>, Option<(u64, u64)>) {
+    let gsub: Option<(u64, u64)> = Option.None
+    let gpos: Option<(u64, u64)> = Option.None
+    if sfnt.len() < 12 { return (gsub, gpos) }
+    let num_tables = otf_u16_be(sfnt, 4)
+    let lim = if num_tables > 128 { 128 } else { num_tables }
+    let i: u64 = 0
+    while i < lim {
+        let rec = 12 + i * 16
+        if rec + 16 > sfnt.len() { break }
+        let tag = otf_u32_be(sfnt, rec)
+        let off = otf_u32_be(sfnt, rec + 8)
+        let len = otf_u32_be(sfnt, rec + 12)
+        if off <= sfnt.len() && len <= sfnt.len() - off {
+            if tag == 0x4753_5542 { gsub = Option.Some((off, len)) }
+            else if tag == 0x4750_4F53 { gpos = Option.Some((off, len)) }
+        }
+        i = i + 1
+    }
+    (gsub, gpos)
+}
+
+// Read OpenType FeatureList 4-byte ASCII tags from GSUB (`is_gpos == false`) or GPOS (`is_gpos == true`).
+pub fn otf_read_feature_tags(sfnt: [u8], is_gpos: bool) -> Vec<str> {
+    let tags: Vec<str> = []
+    let (gsub, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let tbl = if is_gpos { gpos } else { gsub }
+    let (base, tlen) = match tbl {
+        Option.Some(p) => p,
+        Option.None => return tags,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return tags }
+    let feat_off = otf_u16_be(sfnt, base + 6)
+    let fl = base + feat_off
+    if feat_off == 0 || fl + 2 > sfnt.len() { return tags }
+    let count = otf_u16_be(sfnt, fl)
+    let lim = if count > 256 { 256 } else { count }
+    let i: u64 = 0
+    while i < lim {
+        let rec = fl + 2 + i * 6
+        if rec + 6 > sfnt.len() { break }
+        tags.push(bytes_to_ascii(sfnt[rec..rec + 4]))
+        i = i + 1
+    }
+    tags
+}
+
+// Read OpenType LookupList count from GSUB (`is_gpos == false`) or GPOS (`is_gpos == true`).
+pub fn otf_read_lookup_count(sfnt: [u8], is_gpos: bool) -> u64 {
+    let (gsub, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let tbl = if is_gpos { gpos } else { gsub }
+    let (base, tlen) = match tbl {
+        Option.Some(p) => p,
+        Option.None => return 0,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return 0 }
+    let lookup_off = otf_u16_be(sfnt, base + 8)
+    let ll = base + lookup_off
+    if lookup_off == 0 || ll + 2 > sfnt.len() { return 0 }
+    otf_u16_be(sfnt, ll)
+}
+
+// Read OpenType ScriptList 4-byte ASCII tags from GSUB (`is_gpos == false`) or GPOS (`is_gpos == true`).
+pub fn otf_read_script_tags(sfnt: [u8], is_gpos: bool) -> Vec<str> {
+    let tags: Vec<str> = []
+    let (gsub, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let tbl = if is_gpos { gpos } else { gsub }
+    let (base, tlen) = match tbl {
+        Option.Some(p) => p,
+        Option.None => return tags,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return tags }
+    let script_off = otf_u16_be(sfnt, base + 4)
+    let sl = base + script_off
+    if script_off == 0 || sl + 2 > sfnt.len() { return tags }
+    let count = otf_u16_be(sfnt, sl)
+    let lim = if count > 128 { 128 } else { count }
+    let i: u64 = 0
+    while i < lim {
+        let rec = sl + 2 + i * 6
+        if rec + 6 > sfnt.len() { break }
+        tags.push(bytes_to_ascii(sfnt[rec..rec + 4]))
+        i = i + 1
+    }
+    tags
+}
+
+fn otf_coverage_index(sfnt: [u8], cov_off: u64, gid: u64) -> Option<u64> {
+    if cov_off + 4 > sfnt.len() { return Option.None }
+    let fmt = otf_u16_be(sfnt, cov_off)
+    if fmt == 1 {
+        let count = otf_u16_be(sfnt, cov_off + 2)
+        let lim = if count > 4096 { 4096 } else { count }
+        let i: u64 = 0
+        while i < lim {
+            let p = cov_off + 4 + i * 2
+            if p + 2 > sfnt.len() { break }
+            if otf_u16_be(sfnt, p) == gid { return Option.Some(i) }
+            i = i + 1
+        }
+    } else if fmt == 2 {
+        let count = otf_u16_be(sfnt, cov_off + 2)
+        let lim = if count > 4096 { 4096 } else { count }
+        let i: u64 = 0
+        while i < lim {
+            let p = cov_off + 4 + i * 6
+            if p + 6 > sfnt.len() { break }
+            let start_g = otf_u16_be(sfnt, p)
+            let end_g = otf_u16_be(sfnt, p + 2)
+            let start_cov = otf_u16_be(sfnt, p + 4)
+            if gid >= start_g && gid <= end_g {
+                return Option.Some(start_cov + (gid - start_g))
+            }
+            i = i + 1
+        }
+    }
+    Option.None
+}
+
+// Execute OpenType GSUB LookupType 1 (Single Substitution, Format 1 delta & Format 2 array) for `gid`.
+pub fn otf_apply_gsub_single_subst(sfnt: [u8], gid: u64) -> u64 {
+    let (gsub, _) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gsub {
+        Option.Some(p) => p,
+        Option.None => return gid,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return gid }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return gid }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 > sfnt.len() { li = li + 1; continue }
+        let ltype = otf_u16_be(sfnt, lookup)
+        let sub_count = otf_u16_be(sfnt, lookup + 4)
+        if ltype == 1 {
+            let slim = if sub_count > 64 { 64 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if st + 6 > sfnt.len() { si = si + 1; continue }
+                let sfmt = otf_u16_be(sfnt, st)
+                let cov = st + otf_u16_be(sfnt, st + 2)
+                match otf_coverage_index(sfnt, cov, gid) {
+                    Option.Some(cidx) => {
+                        if sfmt == 1 {
+                            let d_u16 = otf_u16_be(sfnt, st + 4)
+                            let delta = if d_u16 >= 32768 { d_u16.to_i64() - 65536 } else { d_u16.to_i64() }
+                            let res = gid.to_i64() + delta
+                            if res >= 0 && res < 65536 { return res.to_u64() }
+                        } else if sfmt == 2 {
+                            let gcount = otf_u16_be(sfnt, st + 4)
+                            let gp = st + 6 + cidx * 2
+                            if cidx < gcount && gp + 2 <= sfnt.len() {
+                                return otf_u16_be(sfnt, gp)
+                            }
+                        }
+                    },
+                    Option.None => (),
+                }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    gid
+}
+
+// Execute OpenType GSUB LookupType 4 (Ligature Substitution, Format 1) across a glyph ID run.
+pub fn otf_apply_gsub_ligature(sfnt: [u8], gids: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if gids.len() == 0 { return out }
+    let (gsub, _) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gsub {
+        Option.Some(p) => p,
+        Option.None => return gids.to_vec(),
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return gids.to_vec() }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return gids.to_vec() }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let i: u64 = 0
+    while i < gids.len() {
+        let matched = false
+        let li: u64 = 0
+        while li < llim && !matched {
+            let loff_pos = ll + 2 + li * 2
+            if loff_pos + 2 > sfnt.len() { break }
+            let lookup = ll + otf_u16_be(sfnt, loff_pos)
+            if lookup + 6 > sfnt.len() { li = li + 1; continue }
+            if otf_u16_be(sfnt, lookup) == 4 {
+                let sub_count = otf_u16_be(sfnt, lookup + 4)
+                let slim = if sub_count > 32 { 32 } else { sub_count }
+                let si: u64 = 0
+                while si < slim && !matched {
+                    let soff_pos = lookup + 6 + si * 2
+                    if soff_pos + 2 > sfnt.len() { break }
+                    let st = lookup + otf_u16_be(sfnt, soff_pos)
+                    if st + 6 > sfnt.len() { si = si + 1; continue }
+                    if otf_u16_be(sfnt, st) == 1 {
+                        let cov = st + otf_u16_be(sfnt, st + 2)
+                        match otf_coverage_index(sfnt, cov, gids[i]) {
+                            Option.Some(cidx) => {
+                                let set_count = otf_u16_be(sfnt, st + 4)
+                                let lset_pos = st + 6 + cidx * 2
+                                if cidx < set_count && lset_pos + 2 <= sfnt.len() {
+                                    let lset = st + otf_u16_be(sfnt, lset_pos)
+                                    if lset + 2 <= sfnt.len() {
+                                        let lig_count = otf_u16_be(sfnt, lset)
+                                        let glim = if lig_count > 64 { 64 } else { lig_count }
+                                        let gi: u64 = 0
+                                        while gi < glim && !matched {
+                                            let lp = lset + 2 + gi * 2
+                                            if lp + 2 > sfnt.len() { break }
+                                            let lig = lset + otf_u16_be(sfnt, lp)
+                                            if lig + 4 <= sfnt.len() {
+                                                let lig_gid = otf_u16_be(sfnt, lig)
+                                                let comp_count = otf_u16_be(sfnt, lig + 2)
+                                                if comp_count >= 2 && i + comp_count <= gids.len() {
+                                                    let ok = true
+                                                    let ci: u64 = 1
+                                                    while ci < comp_count {
+                                                        let cp = lig + 4 + (ci - 1) * 2
+                                                        if cp + 2 > sfnt.len() || otf_u16_be(sfnt, cp) != gids[i + ci] {
+                                                            ok = false
+                                                            break
+                                                        }
+                                                        ci = ci + 1
+                                                    }
+                                                    if ok {
+                                                        out.push(lig_gid)
+                                                        i = i + comp_count
+                                                        matched = true
+                                                    }
+                                                }
+                                            }
+                                            gi = gi + 1
+                                        }
+                                    }
+                                }
+                            },
+                            Option.None => (),
+                        }
+                    }
+                    si = si + 1
+                }
+            }
+            li = li + 1
+        }
+        if !matched {
+            out.push(gids[i])
+            i = i + 1
+        }
+    }
+    out
+}
+
+// Read OpenType GPOS LookupType 1 Format 1 (Single Adjustment) XAdvance adjustment for `gid`.
+pub fn otf_read_gpos_single_xadv(sfnt: [u8], gid: u64) -> i64 {
+    let (_, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gpos {
+        Option.Some(p) => p,
+        Option.None => return 0,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return 0 }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return 0 }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 > sfnt.len() { li = li + 1; continue }
+        if otf_u16_be(sfnt, lookup) == 1 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if st + 8 <= sfnt.len() && otf_u16_be(sfnt, st) == 1 {
+                    let cov = st + otf_u16_be(sfnt, st + 2)
+                    let vfmt = otf_u16_be(sfnt, st + 4)
+                    if (vfmt & 0x0004) != 0 && otf_coverage_index(sfnt, cov, gid).is_some() {
+                        let off_xadv: u64 = 0
+                        if (vfmt & 0x0001) != 0 { off_xadv = off_xadv + 2 }
+                        if (vfmt & 0x0002) != 0 { off_xadv = off_xadv + 2 }
+                        let vp = st + 6 + off_xadv
+                        if vp + 2 <= sfnt.len() {
+                            let raw = otf_u16_be(sfnt, vp)
+                            return if raw >= 32768 { raw.to_i64() - 65536 } else { raw.to_i64() }
+                        }
+                    }
+                }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    0
+}
+
+// Execute OpenType GSUB LookupType 2 (Multiple Substitution, Format 1) for a single `gid`.
+pub fn otf_apply_gsub_multiple_subst(sfnt: [u8], gid: u64) -> Vec<u64> {
+    let (gsub, _) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gsub {
+        Option.Some(p) => p,
+        Option.None => return [gid],
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return [gid] }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return [gid] }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 > sfnt.len() { li = li + 1; continue }
+        if otf_u16_be(sfnt, lookup) == 2 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if st + 6 <= sfnt.len() && otf_u16_be(sfnt, st) == 1 {
+                    let cov = st + otf_u16_be(sfnt, st + 2)
+                    match otf_coverage_index(sfnt, cov, gid) {
+                        Option.Some(cidx) => {
+                            let seq_count = otf_u16_be(sfnt, st + 4)
+                            let sp = st + 6 + cidx * 2
+                            if cidx < seq_count && sp + 2 <= sfnt.len() {
+                                let seq = st + otf_u16_be(sfnt, sp)
+                                if seq + 2 <= sfnt.len() {
+                                    let gcount = otf_u16_be(sfnt, seq)
+                                    let glim = if gcount > 32 { 32 } else { gcount }
+                                    let out: Vec<u64> = []
+                                    let gi: u64 = 0
+                                    while gi < glim {
+                                        let gp = seq + 2 + gi * 2
+                                        if gp + 2 > sfnt.len() { break }
+                                        out.push(otf_u16_be(sfnt, gp))
+                                        gi = gi + 1
+                                    }
+                                    if out.len() > 0 { return out }
+                                }
+                            }
+                        },
+                        Option.None => (),
+                    }
+                }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    [gid]
+}
+
+fn gpos_value_record_size(vfmt: u64) -> u64 {
+    let sz: u64 = 0
+    if (vfmt & 0x0001) != 0 { sz = sz + 2 }
+    if (vfmt & 0x0002) != 0 { sz = sz + 2 }
+    if (vfmt & 0x0004) != 0 { sz = sz + 2 }
+    if (vfmt & 0x0008) != 0 { sz = sz + 2 }
+    if (vfmt & 0x0010) != 0 { sz = sz + 2 }
+    if (vfmt & 0x0020) != 0 { sz = sz + 2 }
+    if (vfmt & 0x0040) != 0 { sz = sz + 2 }
+    if (vfmt & 0x0080) != 0 { sz = sz + 2 }
+    sz
+}
+
+// Read OpenType GPOS LookupType 2 Format 1 (Pair Adjustment / kerning) XAdvance for (gid1, gid2).
+pub fn otf_read_gpos_pair_xadv(sfnt: [u8], gid1: u64, gid2: u64) -> i64 {
+    let (_, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gpos {
+        Option.Some(p) => p,
+        Option.None => return 0,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return 0 }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return 0 }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 > sfnt.len() { li = li + 1; continue }
+        if otf_u16_be(sfnt, lookup) == 2 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if st + 10 <= sfnt.len() && otf_u16_be(sfnt, st) == 1 {
+                    let cov = st + otf_u16_be(sfnt, st + 2)
+                    let vf1 = otf_u16_be(sfnt, st + 4)
+                    let vf2 = otf_u16_be(sfnt, st + 6)
+                    let pset_count = otf_u16_be(sfnt, st + 8)
+                    if (vf1 & 0x0004) != 0 {
+                        match otf_coverage_index(sfnt, cov, gid1) {
+                            Option.Some(cidx) => {
+                                let psp = st + 10 + cidx * 2
+                                if cidx < pset_count && psp + 2 <= sfnt.len() {
+                                    let pset = st + otf_u16_be(sfnt, psp)
+                                    if pset + 2 <= sfnt.len() {
+                                        let pv_count = otf_u16_be(sfnt, pset)
+                                        let rec_sz = 2 + gpos_value_record_size(vf1) + gpos_value_record_size(vf2)
+                                        let off_xadv: u64 = 0
+                                        if (vf1 & 0x0001) != 0 { off_xadv = off_xadv + 2 }
+                                        if (vf1 & 0x0002) != 0 { off_xadv = off_xadv + 2 }
+                                        let pvlim = if pv_count > 256 { 256 } else { pv_count }
+                                        let pvi: u64 = 0
+                                        while pvi < pvlim {
+                                            let rec = pset + 2 + pvi * rec_sz
+                                            if rec + rec_sz > sfnt.len() { break }
+                                            if otf_u16_be(sfnt, rec) == gid2 {
+                                                let vp = rec + 2 + off_xadv
+                                                if vp + 2 <= sfnt.len() {
+                                                    let raw = otf_u16_be(sfnt, vp)
+                                                    return if raw >= 32768 { raw.to_i64() - 65536 } else { raw.to_i64() }
+                                                }
+                                            }
+                                            pvi = pvi + 1
+                                        }
+                                    }
+                                }
+                            },
+                            Option.None => (),
+                        }
+                    }
+                }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    0
+}
+
+fn otf_i16_be(d: [u8], pos: u64) -> i64 {
+    let raw = otf_u16_be(d, pos)
+    if raw >= 32768 { raw.to_i64() - 65536 } else { raw.to_i64() }
+}
+
+// Execute OpenType GSUB LookupType 3 (Alternate Substitution, Format 1) selecting `alt_idx`.
+pub fn otf_apply_gsub_alternate_subst(sfnt: [u8], gid: u64, alt_idx: u64) -> u64 {
+    let (gsub, _) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gsub {
+        Option.Some(p) => p,
+        Option.None => return gid,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return gid }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return gid }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 > sfnt.len() { li = li + 1; continue }
+        if otf_u16_be(sfnt, lookup) == 3 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if st + 6 <= sfnt.len() && otf_u16_be(sfnt, st) == 1 {
+                    let cov = st + otf_u16_be(sfnt, st + 2)
+                    match otf_coverage_index(sfnt, cov, gid) {
+                        Option.Some(cidx) => {
+                            let set_count = otf_u16_be(sfnt, st + 4)
+                            let sp = st + 6 + cidx * 2
+                            if cidx < set_count && sp + 2 <= sfnt.len() {
+                                let aset = st + otf_u16_be(sfnt, sp)
+                                if aset + 2 <= sfnt.len() {
+                                    let acount = otf_u16_be(sfnt, aset)
+                                    if alt_idx < acount {
+                                        let gp = aset + 2 + alt_idx * 2
+                                        if gp + 2 <= sfnt.len() { return otf_u16_be(sfnt, gp) }
+                                    }
+                                }
+                            }
+                        },
+                        Option.None => (),
+                    }
+                }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    gid
+}
+
+// Read OpenType GPOS LookupType 4 Format 1 (MarkToBase Attachment) anchor offset (dx, dy) for (mark_gid, base_gid).
+pub fn otf_read_gpos_mark_to_base_offset(sfnt: [u8], mark_gid: u64, base_gid: u64) -> Option<(i64, i64)> {
+    let (_, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gpos {
+        Option.Some(p) => p,
+        Option.None => return Option.None,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return Option.None }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return Option.None }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 > sfnt.len() { li = li + 1; continue }
+        if otf_u16_be(sfnt, lookup) == 4 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if st + 12 <= sfnt.len() && otf_u16_be(sfnt, st) == 1 {
+                    let mark_cov = st + otf_u16_be(sfnt, st + 2)
+                    let base_cov = st + otf_u16_be(sfnt, st + 4)
+                    let class_count = otf_u16_be(sfnt, st + 6)
+                    let mark_arr = st + otf_u16_be(sfnt, st + 8)
+                    let base_arr = st + otf_u16_be(sfnt, st + 10)
+                    match (otf_coverage_index(sfnt, mark_cov, mark_gid), otf_coverage_index(sfnt, base_cov, base_gid)) {
+                        (Option.Some(midx), Option.Some(bidx)) => {
+                            if mark_arr + 2 <= sfnt.len() && base_arr + 2 <= sfnt.len() && class_count > 0 {
+                                let mcount = otf_u16_be(sfnt, mark_arr)
+                                let bcount = otf_u16_be(sfnt, base_arr)
+                                if midx < mcount && bidx < bcount {
+                                    let mrec = mark_arr + 2 + midx * 4
+                                    if mrec + 4 <= sfnt.len() {
+                                        let mclass = otf_u16_be(sfnt, mrec)
+                                        let manchor_off = otf_u16_be(sfnt, mrec + 2)
+                                        let brec_off = base_arr + 2 + (bidx * class_count + mclass) * 2
+                                        if mclass < class_count && manchor_off > 0 && brec_off + 2 <= sfnt.len() {
+                                            let banchor_off = otf_u16_be(sfnt, brec_off)
+                                            if banchor_off > 0 {
+                                                let ma = mark_arr + manchor_off
+                                                let ba = base_arr + banchor_off
+                                                if ma + 6 <= sfnt.len() && ba + 6 <= sfnt.len() {
+                                                    let dx = otf_i16_be(sfnt, ba + 2) - otf_i16_be(sfnt, ma + 2)
+                                                    let dy = otf_i16_be(sfnt, ba + 4) - otf_i16_be(sfnt, ma + 4)
+                                                    return Option.Some((dx, dy))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        _ => (),
+                    }
+                }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    Option.None
+}
+
+// Count GSUB contextual/chaining lookups (LookupType 5 & 6).
+pub fn otf_count_gsub_context_lookups(sfnt: [u8]) -> u64 {
+    let (gsub, _) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gsub {
+        Option.Some(p) => p,
+        Option.None => return 0,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return 0 }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return 0 }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let hits: u64 = 0
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 2 <= sfnt.len() {
+            let lt = otf_u16_be(sfnt, lookup)
+            if lt == 5 || lt == 6 { hits = hits + 1 }
+        }
+        li = li + 1
+    }
+    hits
+}
+
+// Read OpenType GPOS LookupType 6 Format 1 (MarkToMark Attachment) anchor offset (dx, dy).
+pub fn otf_read_gpos_mark_to_mark_offset(sfnt: [u8], mark1_gid: u64, mark2_gid: u64) -> Option<(i64, i64)> {
+    let (_, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gpos {
+        Option.Some(p) => p,
+        Option.None => return Option.None,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return Option.None }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return Option.None }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 > sfnt.len() { li = li + 1; continue }
+        if otf_u16_be(sfnt, lookup) == 6 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if st + 12 <= sfnt.len() && otf_u16_be(sfnt, st) == 1 {
+                    let m1_cov = st + otf_u16_be(sfnt, st + 2)
+                    let m2_cov = st + otf_u16_be(sfnt, st + 4)
+                    let class_count = otf_u16_be(sfnt, st + 6)
+                    let m1_arr = st + otf_u16_be(sfnt, st + 8)
+                    let m2_arr = st + otf_u16_be(sfnt, st + 10)
+                    match (otf_coverage_index(sfnt, m1_cov, mark1_gid), otf_coverage_index(sfnt, m2_cov, mark2_gid)) {
+                        (Option.Some(i1), Option.Some(i2)) => {
+                            if m1_arr + 2 <= sfnt.len() && m2_arr + 2 <= sfnt.len() && class_count > 0 {
+                                let c1 = otf_u16_be(sfnt, m1_arr)
+                                let c2 = otf_u16_be(sfnt, m2_arr)
+                                if i1 < c1 && i2 < c2 {
+                                    let rec1 = m1_arr + 2 + i1 * 4
+                                    if rec1 + 4 <= sfnt.len() {
+                                        let mclass = otf_u16_be(sfnt, rec1)
+                                        let a1_off = otf_u16_be(sfnt, rec1 + 2)
+                                        let rec2 = m2_arr + 2 + (i2 * class_count + mclass) * 2
+                                        if mclass < class_count && a1_off > 0 && rec2 + 2 <= sfnt.len() {
+                                            let a2_off = otf_u16_be(sfnt, rec2)
+                                            if a2_off > 0 {
+                                                let a1 = m1_arr + a1_off
+                                                let a2 = m2_arr + a2_off
+                                                if a1 + 6 <= sfnt.len() && a2 + 6 <= sfnt.len() {
+                                                    let dx = otf_i16_be(sfnt, a2 + 2) - otf_i16_be(sfnt, a1 + 2)
+                                                    let dy = otf_i16_be(sfnt, a2 + 4) - otf_i16_be(sfnt, a1 + 4)
+                                                    return Option.Some((dx, dy))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        _ => (),
+                    }
+                }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    Option.None
 }
 
 // Reorders Indic pre-base matras visually before their base consonant.

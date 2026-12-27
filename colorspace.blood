@@ -160,11 +160,24 @@ pub fn parse_colorspace(doc: PdfDoc, obj: PdfObj) -> ColorSpace fails { PdfError
                 if arr.len() >= 2 {
                     match resolve(doc, arr[1].clone())? {
                         PdfObj.Stream { dict, data_start: _, data_len: _ } => {
+                            let got_n = false
                             match dict_get_int(dict, "N") {
                                 Option.Some(n) => {
-                                    if n == 1 || n == 3 || n == 4 { nc = n.to_u64() }
+                                    if n == 1 || n == 3 || n == 4 {
+                                        nc = n.to_u64()
+                                        got_n = true
+                                    }
                                 },
                                 Option.None => (),
+                            }
+                            if !got_n {
+                                match dict_get(dict, "Alternate") {
+                                    Option.Some(alt_obj) => {
+                                        let alt_cs = parse_colorspace(doc, alt_obj.clone())?
+                                        nc = cs_num_components(alt_cs)
+                                    },
+                                    Option.None => (),
+                                }
                             }
                         },
                         _ => (),
@@ -241,6 +254,241 @@ pub fn eval_icc_matrix_rgb(r: f64, g: f64, b: f64, m: [f64]) -> (f64, f64, f64) 
         if og < 0.0 { 0.0 } else if og > 1.0 { 1.0 } else { og },
         if ob < 0.0 { 0.0 } else if ob > 1.0 { 1.0 } else { ob },
     )
+}
+
+fn icc_u32_be(d: [u8], pos: u64) -> u64 {
+    if pos + 4 > d.len() { return 0 }
+    (d[pos].to_u64() << 24) | (d[pos + 1].to_u64() << 16) | (d[pos + 2].to_u64() << 8) | d[pos + 3].to_u64()
+}
+
+fn icc_u16_be(d: [u8], pos: u64) -> u64 {
+    if pos + 2 > d.len() { return 0 }
+    (d[pos].to_u64() << 8) | d[pos + 1].to_u64()
+}
+
+fn icc_s15fixed16(d: [u8], pos: u64) -> f64 {
+    if pos + 4 > d.len() { return 0.0 }
+    let raw = icc_u32_be(d, pos)
+    let signed = if raw >= 0x8000_0000 { (raw.to_i64()) - 0x1_0000_0000 } else { raw.to_i64() }
+    signed.to_f64() / 65536.0
+}
+
+// Parse an ICC v2/v4 profile's `rXYZ`, `gXYZ`, `bXYZ` 3x3 column matrix (ICC.1 §10.27 `XYZType`).
+pub fn parse_icc_rgb_matrix(icc: [u8]) -> Option<Vec<f64>> {
+    if icc.len() < 132 { return Option.None }
+    let tag_count = icc_u32_be(icc, 128)
+    let lim = if tag_count > 64 { 64 } else { tag_count }
+    let have_r = false
+    let have_g = false
+    let have_b = false
+    let m: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let i: u64 = 0
+    while i < lim {
+        let off = 132 + i * 12
+        if off + 12 > icc.len() { break }
+        let sig = icc_u32_be(icc, off)
+        let toff = icc_u32_be(icc, off + 4)
+        let tlen = icc_u32_be(icc, off + 8)
+        if tlen >= 20 && toff <= icc.len() && tlen <= icc.len() - toff {
+            if icc_u32_be(icc, toff) == 0x5859_5A20 { // 'XYZ '
+                let x = icc_s15fixed16(icc, toff + 8)
+                let y = icc_s15fixed16(icc, toff + 12)
+                let z = icc_s15fixed16(icc, toff + 16)
+                if sig == 0x7258_595A { m[0] = x; m[3] = y; m[6] = z; have_r = true }
+                else if sig == 0x6758_595A { m[1] = x; m[4] = y; m[7] = z; have_g = true }
+                else if sig == 0x6258_595A { m[2] = x; m[5] = y; m[8] = z; have_b = true }
+            }
+        }
+        i = i + 1
+    }
+    if have_r && have_g && have_b { Option.Some(m) } else { Option.None }
+}
+
+// Parse an ICC v2/v4 profile's `rTRC`/`kTRC` `curv` tag gamma (ICC.1 §10.6).
+// Returns 1.0 if identity/missing, or the u8Fixed8Number gamma (e.g. 2.2) / sampled curve midpoint estimate.
+pub fn parse_icc_curv_gamma(icc: [u8]) -> f64 {
+    if icc.len() < 132 { return 1.0 }
+    let tag_count = icc_u32_be(icc, 128)
+    let lim = if tag_count > 64 { 64 } else { tag_count }
+    let i: u64 = 0
+    while i < lim {
+        let off = 132 + i * 12
+        if off + 12 > icc.len() { break }
+        // Match 'rTRC' (0x72545243) or 'kTRC' (0x6B545243)
+        let sig = icc_u32_be(icc, off)
+        if sig == 0x7254_5243 || sig == 0x6B54_5243 {
+            let toff = icc_u32_be(icc, off + 4)
+            let tlen = icc_u32_be(icc, off + 8)
+            if tlen >= 12 && toff <= icc.len() && tlen <= icc.len() - toff {
+                let tsig = icc_u32_be(icc, toff)
+                if tsig == 0x6375_7276 { // 'curv'
+                    let count = icc_u32_be(icc, toff + 8)
+                    if count == 0 { return 1.0 }
+                    if count == 1 && toff + 14 <= icc.len() {
+                        return icc_u16_be(icc, toff + 12).to_f64() / 256.0
+                    }
+                    if count >= 2 && toff + 12 + count * 2 <= icc.len() {
+                        let mid = icc_u16_be(icc, toff + 12 + (count / 2) * 2).to_f64() / 65535.0
+                        if mid > 0.01 && mid < 0.99 {
+                            return if mid < 0.28 { 2.2 } else if mid < 0.35 { 1.8 } else { 1.0 }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    1.0
+}
+
+// Inspect an ICC profile for an A2B0 LUT tag: returns 1 for mft1 (8-bit), 2 for mft2 (16-bit), 0 if absent.
+pub fn parse_icc_mft_tag_kind(icc: [u8]) -> u64 {
+    if icc.len() < 132 { return 0 }
+    let tag_count = icc_u32_be(icc, 128)
+    let lim = if tag_count > 64 { 64 } else { tag_count }
+    let i: u64 = 0
+    while i < lim {
+        let off = 132 + i * 12
+        if off + 12 > icc.len() { break }
+        // 'A2B0' = 0x41324230
+        if icc_u32_be(icc, off) == 0x4132_4230 {
+            let toff = icc_u32_be(icc, off + 4)
+            let tlen = icc_u32_be(icc, off + 8)
+            if tlen >= 4 && toff <= icc.len() && tlen <= icc.len() - toff {
+                let tsig = icc_u32_be(icc, toff)
+                if tsig == 0x6D66_7431 { return 1 } // 'mft1'
+                if tsig == 0x6D66_7432 { return 2 } // 'mft2'
+            }
+        }
+        i = i + 1
+    }
+    0
+}
+
+// Evaluate a 3->3 8-bit ICC `mft1` CLUT inside the profile's `A2B0` tag.
+// Header layout after signature (ICC.1 §10.9): +8 inCh, +9 outCh, +10 gridPts, +48 256*3 inTables, then CLUT.
+pub fn eval_icc_mft1_lut_rgb(icc: [u8], r: f64, g: f64, b: f64) -> Option<Color> {
+    if icc.len() < 132 { return Option.None }
+    let tag_count = icc_u32_be(icc, 128)
+    let lim = if tag_count > 64 { 64 } else { tag_count }
+    let i: u64 = 0
+    while i < lim {
+        let off = 132 + i * 12
+        if off + 12 > icc.len() { break }
+        if icc_u32_be(icc, off) == 0x4132_4230 {
+            let toff = icc_u32_be(icc, off + 4)
+            let tlen = icc_u32_be(icc, off + 8)
+            if tlen >= 52 && toff <= icc.len() && tlen <= icc.len() - toff {
+                if icc_u32_be(icc, toff) == 0x6D66_7431 {
+                    let in_ch = icc[toff + 8].to_u64()
+                    let out_ch = icc[toff + 9].to_u64()
+                    let grid = icc[toff + 10].to_u64()
+                    if in_ch == 3 && out_ch == 3 && grid >= 2 && grid <= 33 {
+                        let clut_off = toff + 48 + 3 * 256
+                        let clut_len = grid * grid * grid * 3
+                        if clut_off <= icc.len() && clut_len <= icc.len() - clut_off {
+                            let fx = clamp01(r) * (grid - 1).to_f64()
+                            let fy = clamp01(g) * (grid - 1).to_f64()
+                            let fz = clamp01(b) * (grid - 1).to_f64()
+                            let r0 = fx.to_u64(); let g0 = fy.to_u64(); let b0 = fz.to_u64()
+                            let r1 = if r0 + 1 < grid { r0 + 1 } else { r0 }
+                            let g1 = if g0 + 1 < grid { g0 + 1 } else { g0 }
+                            let b1 = if b0 + 1 < grid { b0 + 1 } else { b0 }
+                            let tx = fx - r0.to_f64(); let ty = fy - g0.to_f64(); let tz = fz - b0.to_f64()
+                            let ix = 1.0 - tx; let iy = 1.0 - ty; let iz = 1.0 - tz
+                            let w000 = ix * iy * iz; let w001 = ix * iy * tz
+                            let w010 = ix * ty * iz; let w011 = ix * ty * tz
+                            let w100 = tx * iy * iz; let w101 = tx * iy * tz
+                            let w110 = tx * ty * iz; let w111 = tx * ty * tz
+                            let i000 = clut_off + ((r0 * grid + g0) * grid + b0) * 3
+                            let i001 = clut_off + ((r0 * grid + g0) * grid + b1) * 3
+                            let i010 = clut_off + ((r0 * grid + g1) * grid + b0) * 3
+                            let i011 = clut_off + ((r0 * grid + g1) * grid + b1) * 3
+                            let i100 = clut_off + ((r1 * grid + g0) * grid + b0) * 3
+                            let i101 = clut_off + ((r1 * grid + g0) * grid + b1) * 3
+                            let i110 = clut_off + ((r1 * grid + g1) * grid + b0) * 3
+                            let i111 = clut_off + ((r1 * grid + g1) * grid + b1) * 3
+                            let inv255 = 1.0 / 255.0
+                            let cr = (icc[i000].to_f64()*w000 + icc[i001].to_f64()*w001 + icc[i010].to_f64()*w010 + icc[i011].to_f64()*w011 + icc[i100].to_f64()*w100 + icc[i101].to_f64()*w101 + icc[i110].to_f64()*w110 + icc[i111].to_f64()*w111) * inv255
+                            let cg = (icc[i000+1].to_f64()*w000 + icc[i001+1].to_f64()*w001 + icc[i010+1].to_f64()*w010 + icc[i011+1].to_f64()*w011 + icc[i100+1].to_f64()*w100 + icc[i101+1].to_f64()*w101 + icc[i110+1].to_f64()*w110 + icc[i111+1].to_f64()*w111) * inv255
+                            let cb = (icc[i000+2].to_f64()*w000 + icc[i001+2].to_f64()*w001 + icc[i010+2].to_f64()*w010 + icc[i011+2].to_f64()*w011 + icc[i100+2].to_f64()*w100 + icc[i101+2].to_f64()*w101 + icc[i110+2].to_f64()*w110 + icc[i111+2].to_f64()*w111) * inv255
+                            return Option.Some(Color { r: clamp01(cr), g: clamp01(cg), b: clamp01(cb) })
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+// Evaluate a 3->3 16-bit ICC `mft2` CLUT inside the profile's `A2B0` tag (ICC.1 §10.8).
+// Header: +8 inCh, +9 outCh, +10 gridPts, +48 inEnt(u16), +50 outEnt(u16), +52 2*inCh*inEnt inTables, then u16 CLUT.
+pub fn eval_icc_mft2_lut_rgb(icc: [u8], r: f64, g: f64, b: f64) -> Option<Color> {
+    if icc.len() < 132 { return Option.None }
+    let tag_count = icc_u32_be(icc, 128)
+    let lim = if tag_count > 64 { 64 } else { tag_count }
+    let i: u64 = 0
+    while i < lim {
+        let off = 132 + i * 12
+        if off + 12 > icc.len() { break }
+        if icc_u32_be(icc, off) == 0x4132_4230 {
+            let toff = icc_u32_be(icc, off + 4)
+            let tlen = icc_u32_be(icc, off + 8)
+            if tlen >= 56 && toff <= icc.len() && tlen <= icc.len() - toff {
+                if icc_u32_be(icc, toff) == 0x6D66_7432 {
+                    let in_ch = icc[toff + 8].to_u64()
+                    let out_ch = icc[toff + 9].to_u64()
+                    let grid = icc[toff + 10].to_u64()
+                    let in_ent = icc_u16_be(icc, toff + 48)
+                    if in_ch == 3 && out_ch == 3 && grid >= 2 && grid <= 33 && in_ent >= 2 && in_ent <= 4096 {
+                        let clut_off = toff + 52 + 3 * in_ent * 2
+                        let clut_len = grid * grid * grid * 3 * 2
+                        if clut_off <= icc.len() && clut_len <= icc.len() - clut_off {
+                            let ri = (clamp01(r) * (grid - 1).to_f64() + 0.5).to_u64()
+                            let gi = (clamp01(g) * (grid - 1).to_f64() + 0.5).to_u64()
+                            let bi = (clamp01(b) * (grid - 1).to_f64() + 0.5).to_u64()
+                            if ri >= grid { ri = grid - 1 }
+                            if gi >= grid { gi = grid - 1 }
+                            if bi >= grid { bi = grid - 1 }
+                            let idx = clut_off + ((ri * grid + gi) * grid + bi) * 6
+                            return Option.Some(Color {
+                                r: icc_u16_be(icc, idx).to_f64() / 65535.0,
+                                g: icc_u16_be(icc, idx + 2).to_f64() / 65535.0,
+                                b: icc_u16_be(icc, idx + 4).to_f64() / 65535.0,
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+// Evaluate an ICC profile RGB triplet: prefers mft2/mft1 CLUT, else applies rTRC/kTRC gamma + rXYZ/gXYZ/bXYZ matrix.
+pub fn eval_icc_rgb_with_profile(icc: [u8], r: f64, g: f64, b: f64) -> Color {
+    match eval_icc_mft2_lut_rgb(icc, r, g, b) {
+        Option.Some(c) => return c,
+        Option.None => (),
+    }
+    match eval_icc_mft1_lut_rgb(icc, r, g, b) {
+        Option.Some(c) => return c,
+        Option.None => (),
+    }
+    let gamma = parse_icc_curv_gamma(icc)
+    let lr = eval_icc_trc_gamma(clamp01(r), gamma)
+    let lg = eval_icc_trc_gamma(clamp01(g), gamma)
+    let lb = eval_icc_trc_gamma(clamp01(b), gamma)
+    match parse_icc_rgb_matrix(icc) {
+        Option.Some(mat) => {
+            let (mr, mg, mb) = eval_icc_matrix_rgb(lr, lg, lb, mat)
+            Color { r: mr, g: mg, b: mb }
+        },
+        Option.None => Color { r: lr, g: lg, b: lb },
+    }
 }
 
 pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {

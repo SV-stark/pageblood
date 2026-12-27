@@ -451,6 +451,32 @@ pub fn ttf_glyph_instructions(font: TtfFont, gid: u64) -> Vec<u8> {
     font.data[ins_start..(ins_start + ins_len)].to_vec()
 }
 
+// Extract TrueType hinting program tables (`fpgm`, `prep`, `cvt `) for tt_hint.blood.
+pub fn ttf_load_hint_tables(font: TtfFont) -> (Vec<u8>, Vec<u8>, Vec<i64>) {
+    let fpgm: Vec<u8> = match ttf_find_table(font, "fpgm") {
+        Option.Some((off, len)) => if off + len <= font.data.len() { font.data[off..(off + len)].to_vec() } else { [] },
+        Option.None => [],
+    }
+    let prep: Vec<u8> = match ttf_find_table(font, "prep") {
+        Option.Some((off, len)) => if off + len <= font.data.len() { font.data[off..(off + len)].to_vec() } else { [] },
+        Option.None => [],
+    }
+    let cvt: Vec<i64> = []
+    match ttf_find_table(font, "cvt ") {
+        Option.Some((off, len)) => {
+            if off + len <= font.data.len() {
+                let p = off
+                while p + 1 < off + len {
+                    cvt.push(i16_be(font.data, p))
+                    p = p + 2
+                }
+            }
+        },
+        Option.None => (),
+    }
+    (fpgm, prep, cvt)
+}
+
 pub fn ttf_glyph_to_segments(glyph: TtfGlyph, m0: f64, m1: f64, m2: f64, m3: f64, tx: f64, ty: f64) -> Vec<(f64, f64, f64, f64)> {
     // Returns flattened line segments (x0, y0, x1, y1) in target space
     let segs: Vec<(f64, f64, f64, f64)> = []

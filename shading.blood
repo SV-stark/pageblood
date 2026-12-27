@@ -164,6 +164,85 @@ pub fn render_shading(
         }
         return ()
     }
+    if stype == 5 {
+        match resolved {
+            PdfObj.Stream { dict: ms_dict, data_start: ms_s, data_len: ms_l } => {
+                let mdata = try { decode_stream_raw(doc.bytes, ms_dict, ms_s, ms_l)? } catch { PdfError { .. } => [] }
+                let cols: u64 = match dict_get_int(ms_dict, "VerticesPerRow") {
+                    Option.Some(v) => if v >= 2 { v.to_u64() } else { 0 },
+                    Option.None => 0,
+                }
+                let xmin: f64 = 0.0; let xmax: f64 = 612.0
+                let ymin: f64 = 0.0; let ymax: f64 = 792.0
+                match dict_get(ms_dict, "Decode") {
+                    Option.Some(PdfObj.Array(da)) => {
+                        if da.len() >= 4 {
+                            xmin = obj_as_f64(da[0]); xmax = obj_as_f64(da[1])
+                            ymin = obj_as_f64(da[2]); ymax = obj_as_f64(da[3])
+                        }
+                    },
+                    _ => (),
+                }
+                if cols >= 2 && mdata.len() >= 7 {
+                    let dx = xmax - xmin
+                    let dy = ymax - ymin
+                    let verts: Vec<(f64, f64, Color)> = []
+                    let p: u64 = 0
+                    while p + 7 <= mdata.len() {
+                        let rx = ((mdata[p].to_u64() << 8) | mdata[p + 1].to_u64()).to_f64() / 65535.0
+                        let ry = ((mdata[p + 2].to_u64() << 8) | mdata[p + 3].to_u64()).to_f64() / 65535.0
+                        let col = Color {
+                            r: mdata[p + 4].to_f64() / 255.0,
+                            g: mdata[p + 5].to_f64() / 255.0,
+                            b: mdata[p + 6].to_f64() / 255.0,
+                        }
+                        verts.push((xmin + rx * dx, ymin + ry * dy, col))
+                        p = p + 7
+                    }
+                    let rows = verts.len() / cols
+                    if rows >= 2 {
+                        render_type5_lattice_mesh(mut pm, verts, cols, rows, gs.fill_alpha, gs.clip)
+                    }
+                }
+            },
+            _ => (),
+        }
+        return ()
+    }
+    if stype == 6 || stype == 7 {
+        match resolved {
+            PdfObj.Stream { dict: ms_dict, data_start: ms_s, data_len: ms_l } => {
+                let mdata = try { decode_stream_raw(doc.bytes, ms_dict, ms_s, ms_l)? } catch { PdfError { .. } => [] }
+                let xmin: f64 = 0.0; let xmax: f64 = 612.0
+                let ymin: f64 = 0.0; let ymax: f64 = 792.0
+                match dict_get(ms_dict, "Decode") {
+                    Option.Some(PdfObj.Array(da)) => {
+                        if da.len() >= 4 {
+                            xmin = obj_as_f64(da[0]); xmax = obj_as_f64(da[1])
+                            ymin = obj_as_f64(da[2]); ymax = obj_as_f64(da[3])
+                        }
+                    },
+                    _ => (),
+                }
+                // Minimal 4-corner Coons/tensor patch decode (4 x 7 bytes = 28 bytes per patch)
+                if mdata.len() >= 28 {
+                    let dx = xmax - xmin
+                    let dy = ymax - ymin
+                    let p00 = (xmin + ((mdata[0].to_u64() << 8) | mdata[1].to_u64()).to_f64() / 65535.0 * dx, ymin + ((mdata[2].to_u64() << 8) | mdata[3].to_u64()).to_f64() / 65535.0 * dy)
+                    let c00 = Color { r: mdata[4].to_f64() / 255.0, g: mdata[5].to_f64() / 255.0, b: mdata[6].to_f64() / 255.0 }
+                    let p10 = (xmin + ((mdata[7].to_u64() << 8) | mdata[8].to_u64()).to_f64() / 65535.0 * dx, ymin + ((mdata[9].to_u64() << 8) | mdata[10].to_u64()).to_f64() / 65535.0 * dy)
+                    let c10 = Color { r: mdata[11].to_f64() / 255.0, g: mdata[12].to_f64() / 255.0, b: mdata[13].to_f64() / 255.0 }
+                    let p11 = (xmin + ((mdata[14].to_u64() << 8) | mdata[15].to_u64()).to_f64() / 65535.0 * dx, ymin + ((mdata[16].to_u64() << 8) | mdata[17].to_u64()).to_f64() / 65535.0 * dy)
+                    let c11 = Color { r: mdata[18].to_f64() / 255.0, g: mdata[19].to_f64() / 255.0, b: mdata[20].to_f64() / 255.0 }
+                    let p01 = (xmin + ((mdata[21].to_u64() << 8) | mdata[22].to_u64()).to_f64() / 65535.0 * dx, ymin + ((mdata[23].to_u64() << 8) | mdata[24].to_u64()).to_f64() / 65535.0 * dy)
+                    let c01 = Color { r: mdata[25].to_f64() / 255.0, g: mdata[26].to_f64() / 255.0, b: mdata[27].to_f64() / 255.0 }
+                    render_coons_patch(mut pm, p00, p10, p01, p11, c00, c10, c01, c11, 8, gs.fill_alpha, gs.clip)
+                }
+            },
+            _ => (),
+        }
+        return ()
+    }
     if stype != 2 && stype != 3 { return () }
     let cs = match dict_get(sd, "ColorSpace") {
         Option.Some(cso) => parse_colorspace(doc, cso.clone())?,

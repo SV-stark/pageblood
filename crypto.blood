@@ -524,6 +524,63 @@ pub fn verify_pdf_v5_password(password: [u8], u_entry: [u8], rev: i64) -> bool {
     diff == 0
 }
 
+// ISO 32000-2 §7.6.4.3.4 Algorithm 12: verify owner password against /O[0..32] for V5/R5/R6.
+pub fn verify_pdf_v5_owner_password(password: [u8], o_entry: [u8], u_entry: [u8], rev: i64) -> bool {
+    if o_entry.len() < 40 || u_entry.len() < 48 { return false }
+    let salt = o_entry[32..40]
+    let computed = if rev >= 6 {
+        compute_hash_r6(password, salt, u_entry[0..48])
+    } else {
+        let buf: Vec<u8> = password.to_vec()
+        let si: u64 = 0
+        while si < salt.len() { buf.push(salt[si]); si = si + 1 }
+        let ui: u64 = 0
+        while ui < 48 { buf.push(u_entry[ui]); ui = ui + 1 }
+        sha256_digest(buf)
+    }
+    if computed.len() < 32 { return false }
+    let diff: u8 = 0
+    let i: u64 = 0
+    while i < 32 {
+        diff = diff | (computed[i] ^ o_entry[i])
+        i = i + 1
+    }
+    diff == 0
+}
+
+// ISO 32000-2 §7.6.4.3.4 /Perms sanity check: expects 16-byte decrypted block with 'adb' at bytes 9..12.
+pub fn verify_pdf_v5_perms_magic(plain_perms: [u8]) -> bool {
+    if plain_perms.len() < 16 { return false }
+    plain_perms[9] == 97u8 && plain_perms[10] == 100u8 && plain_perms[11] == 98u8 // 'a','d','b'
+}
+
+// Decoded ISO 32000-1 Table 22 PDF permission flags from /Encrypt /P bitmask.
+@derive(Copy)
+pub struct PdfPermissions {
+    pub can_print: bool,
+    pub can_modify: bool,
+    pub can_copy: bool,
+    pub can_annotate: bool,
+    pub can_fill_forms: bool,
+    pub can_extract_a11y: bool,
+    pub can_assemble: bool,
+    pub can_print_high_res: bool,
+}
+
+pub fn decode_pdf_permissions(p: i64) -> PdfPermissions {
+    let bits = p.to_u64()
+    PdfPermissions {
+        can_print: (bits & (1u64 << 2)) != 0,
+        can_modify: (bits & (1u64 << 3)) != 0,
+        can_copy: (bits & (1u64 << 4)) != 0,
+        can_annotate: (bits & (1u64 << 5)) != 0,
+        can_fill_forms: (bits & (1u64 << 8)) != 0,
+        can_extract_a11y: (bits & (1u64 << 9)) != 0,
+        can_assemble: (bits & (1u64 << 10)) != 0,
+        can_print_high_res: (bits & (1u64 << 11)) != 0,
+    }
+}
+
 pub fn derive_object_key(file_key: [u8], obj_num: u64, gen_num: u64, use_aes: bool) -> Vec<u8> {
     let buf = file_key.to_vec()
     buf.push((obj_num & 0xFF).to_u8())

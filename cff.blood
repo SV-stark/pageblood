@@ -384,3 +384,94 @@ pub fn cff_find_gsubrs_index(d: [u8]) -> Option<CffIndex> {
     let str_idx = parse_cff_index(d, top_idx.end_pos)?
     parse_cff_index(d, str_idx.end_pos)
 }
+
+// Decode a Type 2 charstring with Global/Local subroutine execution (`callgsubr` 29 / `callsubr` 10).
+// Recursion is bounded at depth 8 to guard against cyclic subroutine references.
+pub fn decode_type2_charstring_with_subrs(
+    d: [u8],
+    cs: [u8],
+    gsubrs: Option<CffIndex>,
+    lsubrs: Option<CffIndex>,
+    depth: u64,
+) -> Vec<(f64, f64, f64, f64)> {
+    if depth > 8 { return [] }
+    let segs: Vec<(f64, f64, f64, f64)> = Vec.with_capacity<(f64, f64, f64, f64)>(32)
+    let stack: Vec<f64> = Vec.with_capacity<f64>(16)
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    let have_path = false
+    let scale: f64 = 0.001
+    let p: u64 = 0
+    let n = cs.len()
+    while p < n {
+        let b0 = cs[p].to_u64()
+        p = p + 1
+        if b0 >= 32 && b0 <= 246 {
+            stack.push((b0.to_i64() - 139).to_f64())
+        } else if b0 >= 247 && b0 <= 250 {
+            if p >= n { break }
+            let b1 = cs[p].to_u64(); p = p + 1
+            stack.push((((b0 - 247) * 256 + b1).to_i64() + 108).to_f64())
+        } else if b0 >= 251 && b0 <= 254 {
+            if p >= n { break }
+            let b1 = cs[p].to_u64(); p = p + 1
+            stack.push((-((b0 - 251) * 256 + b1).to_i64() - 108).to_f64())
+        } else if b0 == 28 {
+            if p + 1 >= n { break }
+            let raw = (cs[p].to_u64() << 8) | cs[p + 1].to_u64(); p = p + 2
+            stack.push(if raw >= 32768 { (raw.to_i64() - 65536).to_f64() } else { raw.to_f64() })
+        } else if b0 == 10 || b0 == 29 {
+            if stack.len() > 0 {
+                let raw_i = (try { stack.pop()? } catch { std.NotFound { .. } => 0.0 }).to_i64()
+                let idx_opt = if b0 == 29 { gsubrs } else { lsubrs }
+                match idx_opt {
+                    Option.Some(sidx) => {
+                        let real_i = raw_i + cff_subr_bias(sidx.count)
+                        if real_i >= 0 && real_i.to_u64() < sidx.count {
+                            match cff_index_item(sidx, real_i.to_u64()) {
+                                Option.Some((ss, se)) => {
+                                    if se <= d.len() {
+                                        let sub_segs = decode_type2_charstring_with_subrs(d, d[ss..se], gsubrs, lsubrs, depth + 1)
+                                        let k: u64 = 0
+                                        while k < sub_segs.len() {
+                                            let (ax, ay, bx, by) = sub_segs[k]
+                                            segs.push((x * scale + ax, y * scale + ay, x * scale + bx, y * scale + by))
+                                            k = k + 1
+                                        }
+                                    }
+                                },
+                                Option.None => (),
+                            }
+                        }
+                    },
+                    Option.None => (),
+                }
+            }
+        } else if b0 == 11 || b0 == 14 {
+            if have_path && (x != sx || y != sy) {
+                segs.push((x * scale, y * scale, sx * scale, sy * scale))
+            }
+            break
+        } else if b0 == 21 {
+            if have_path && (x != sx || y != sy) { segs.push((x * scale, y * scale, sx * scale, sy * scale)) }
+            let base: u64 = if stack.len() % 2 == 1 { 1 } else { 0 }
+            if base + 1 < stack.len() {
+                x = x + stack[base]; y = y + stack[base + 1]; sx = x; sy = y; have_path = true
+            }
+            stack.clear()
+        } else if b0 == 5 {
+            let i: u64 = 0
+            while i + 1 < stack.len() {
+                let nx = x + stack[i]; let ny = y + stack[i + 1]
+                segs.push((x * scale, y * scale, nx * scale, ny * scale))
+                x = nx; y = ny; i = i + 2
+            }
+            stack.clear()
+        } else {
+            stack.clear()
+        }
+    }
+    segs
+}

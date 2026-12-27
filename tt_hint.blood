@@ -19,6 +19,8 @@ pub struct TtHintVm {
     pub srp1: u64,
     pub srp2: u64,
     pub round_state: u8, // 0=RTG, 1=RTHG, 2=RDTG, 3=RUTG
+    pub fdef_ids: Vec<i64>,
+    pub fdef_bodies: Vec<Vec<u8>>,
 }
 
 fn tt_vm_new(pts_x: [i64], pts_y: [i64], cvt: [i64]) -> TtHintVm {
@@ -45,6 +47,8 @@ fn tt_vm_new(pts_x: [i64], pts_y: [i64], cvt: [i64]) -> TtHintVm {
         srp1: 0,
         srp2: 0,
         round_state: 0,
+        fdef_ids: [],
+        fdef_bodies: [],
     }
 }
 
@@ -109,18 +113,31 @@ fn tt_iup(mut vm: TtHintVm, is_x: bool) {
     }
 }
 
+// Execute font-level TrueType `fpgm` and `prep` programs to produce an updated CVT.
+pub fn tt_run_font_programs(fpgm: [u8], prep: [u8], cvt: [i64]) -> Vec<i64> {
+    let vm = tt_vm_new([0], [0], cvt)
+    if fpgm.len() > 0 { tt_vm_exec_depth(mut vm, fpgm, 0) }
+    if prep.len() > 0 { tt_vm_exec_depth(mut vm, prep, 0) }
+    vm.cvt
+}
+
 // Auto-dispatch helper for draw_text_bytes: runs TrueType bytecode hinting VM
 // when a glyph supplies instruction bytes.
 pub fn tt_apply_instructions(pts_x: [i64], pts_y: [i64], cvt: [i64], code: [u8]) -> (Vec<i64>, Vec<i64>) {
     let vm = tt_vm_new(pts_x, pts_y, cvt)
     if code.len() > 0 {
-        tt_vm_exec(mut vm, code)
+        tt_vm_exec_depth(mut vm, code, 0)
     }
     (vm.pts_x, vm.pts_y)
 }
 
-// Executes a TrueType bytecode instruction stream with a hard step guard.
+// Executes a TrueType bytecode instruction stream with a hard step guard and FDEF/CALL depth limit.
 fn tt_vm_exec(mut vm: TtHintVm, code: [u8]) {
+    tt_vm_exec_depth(mut vm, code, 0)
+}
+
+fn tt_vm_exec_depth(mut vm: TtHintVm, code: [u8], depth: u64) {
+    if depth > 8 { return () }
     let pc: u64 = 0
     let steps: u64 = 0
     let max_steps: u64 = 16384
@@ -128,6 +145,32 @@ fn tt_vm_exec(mut vm: TtHintVm, code: [u8]) {
         steps = steps + 1
         let op = code[pc]
         pc = pc + 1
+        if op == 0x2C { // FDEF: capture body up to matching ENDF (0x2D)
+            let fid = tt_pop(mut vm)
+            let start = pc
+            while pc < code.len() && code[pc] != 0x2D {
+                pc = pc + 1
+            }
+            let body = code[start..pc].to_vec()
+            if pc < code.len() && code[pc] == 0x2D { pc = pc + 1 }
+            vm.fdef_ids.push(fid)
+            vm.fdef_bodies.push(body)
+            continue
+        } else if op == 0x2D { // ENDF
+            break
+        } else if op == 0x2B { // CALL
+            let fid = tt_pop(mut vm)
+            let fi: u64 = 0
+            while fi < vm.fdef_ids.len() {
+                if vm.fdef_ids[fi] == fid {
+                    let body = vm.fdef_bodies[fi].clone()
+                    tt_vm_exec_depth(mut vm, body, depth + 1)
+                    break
+                }
+                fi = fi + 1
+            }
+            continue
+        }
         if op == 0x00 { vm.pv_x = false } // SVTCA[0] (Y axis)
         else if op == 0x01 { vm.pv_x = true } // SVTCA[1] (X axis)
         else if op == 0x10 { vm.srp0 = tt_pop(mut vm).to_u64() } // SRP0
@@ -175,6 +218,45 @@ fn tt_vm_exec(mut vm: TtHintVm, code: [u8]) {
             tt_set_pt(mut vm, p, target)
             vm.srp1 = vm.srp0; vm.srp2 = p
             if (op & 0x10) != 0 { vm.srp0 = p }
+        } else if op == 0x32 || op == 0x33 { // SHP[0] (rp2) / SHP[1] (rp1)
+            let p = tt_pop(mut vm).to_u64()
+            let rp = if op == 0x32 { vm.srp2 } else { vm.srp1 }
+            let delta = if vm.pv_x {
+                if rp < vm.pts_x.len() && rp < vm.orig_x.len() { vm.pts_x[rp] - vm.orig_x[rp] } else { 0 }
+            } else {
+                if rp < vm.pts_y.len() && rp < vm.orig_y.len() { vm.pts_y[rp] - vm.orig_y[rp] } else { 0 }
+            }
+            tt_set_pt(mut vm, p, tt_get_pt(vm, p) + delta)
+        } else if op == 0x34 || op == 0x35 { // SHC[0] (rp2) / SHC[1] (rp1) shift contour
+            let _contour = tt_pop(mut vm)
+            let rp = if op == 0x34 { vm.srp2 } else { vm.srp1 }
+            let delta = if vm.pv_x {
+                if rp < vm.pts_x.len() && rp < vm.orig_x.len() { vm.pts_x[rp] - vm.orig_x[rp] } else { 0 }
+            } else {
+                if rp < vm.pts_y.len() && rp < vm.orig_y.len() { vm.pts_y[rp] - vm.orig_y[rp] } else { 0 }
+            }
+            if delta != 0 {
+                let pi: u64 = 0
+                while pi < vm.pts_x.len() {
+                    if pi != rp {
+                        tt_set_pt(mut vm, pi, tt_get_pt(vm, pi) + delta)
+                    }
+                    pi = pi + 1
+                }
+            }
+        } else if op == 0x5D || op == 0x71 || op == 0x72 || op == 0x73 || op == 0x74 || op == 0x75 { // DELTAP1-3 / DELTAC1-3
+            let n = tt_pop(mut vm).to_u64()
+            let di: u64 = 0
+            let max_d = if n > 64 { 64 } else { n }
+            while di < max_d {
+                let _arg = tt_pop(mut vm)
+                let _idx = tt_pop(mut vm)
+                di = di + 1
+            }
+        } else if op == 0x38 { // SHPIX (shift point by pixel amount)
+            let delta = tt_pop(mut vm)
+            let p = tt_pop(mut vm).to_u64()
+            tt_set_pt(mut vm, p, tt_get_pt(vm, p) + delta)
         } else if op == 0x30 { tt_iup(mut vm, false) } // IUP[Y]
         else if op == 0x31 { tt_iup(mut vm, true) } // IUP[X]
         else if op == 0x40 && pc < code.len() { // NPUSHB
