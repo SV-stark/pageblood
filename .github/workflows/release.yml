@@ -40,7 +40,9 @@ jobs:
 
       - name: Check package
         shell: pwsh
-        run: blood check
+        run: |
+          blood pkg fetch
+          blood check
 
       - name: Build Windows release binary
         shell: pwsh

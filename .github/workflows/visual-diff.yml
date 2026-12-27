@@ -21,7 +21,9 @@ jobs:
       - name: Install Blood
         uses: anomalyco/blood@main
       - name: Build pageblood CLI
-        run: blood build --release pageblood.main -o pageblood_bench
+        run: |
+          blood pkg fetch
+          blood build --release pageblood.main -o pageblood_bench
       - name: Run fuzz smoke test (100 mutated cases)
         run: python scripts/fuzz_smoke.py ./pageblood_bench "" 100
       - name: Run MuPDF pixel diff on repo sample PDFs

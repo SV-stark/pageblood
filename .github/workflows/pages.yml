@@ -38,6 +38,9 @@ jobs:
           echo "$(dirname "$blood_bin")" >> "$GITHUB_PATH"
           "$blood_bin" --version
 
+      - name: Fetch packages
+        run: blood pkg fetch
+
       - name: Build pageblood.wasm
         working-directory: web
         run: |
