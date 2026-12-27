@@ -780,6 +780,27 @@ fn apply_single_filter(cur: [u8], f: str, dp_opt: Option<view PdfObj>, start: u6
         }
         return decode_lzw(cur, early, max_out)?
     }
+    if f == "BrotliDecode" {
+        let dec = try {
+            brotli.decompress(cur, max_out)?
+        } catch {
+            _ => fail PdfError { msg: "BrotliDecode failed", at: start },
+        }
+        match dp_opt {
+            Option.Some(PdfObj.Dict(dp)) => {
+                let pred = match dict_get_int(dp, "Predictor") { Option.Some(x) => x, Option.None => 1 }
+                if pred >= 10 {
+                    let cols = match dict_get_int(dp, "Columns") { Option.Some(x) => x.to_u64(), Option.None => 1 }
+                    let colors = match dict_get_int(dp, "Colors") { Option.Some(x) => x.to_u64(), Option.None => 1 }
+                    let bpc = match dict_get_int(dp, "BitsPerComponent") { Option.Some(x) => x.to_u64(), Option.None => 8 }
+                    let bpp = (colors * bpc + 7) / 8
+                    return apply_png_predictor(dec, cols, bpp)
+                }
+                return dec
+            },
+            _ => return dec,
+        }
+    }
     fail PdfError { msg: "unsupported stream filter: $f", at: start }
 }
 

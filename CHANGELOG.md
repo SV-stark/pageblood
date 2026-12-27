@@ -2,6 +2,18 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.16.0] - 2026-12-27
+
+### Added
+- **Official pure-Blood `brotli 0.1.0` (`syntax.blood`):** Added zero-FFI, zero-capability `Dep { name: "brotli", source: .Blood }` and wired `brotli.decompress(cur, max_out)` for `BrotliDecode` (with PNG predictor support). Decodes and renders 25-page PDF 2.0 RFC 7932 Brotli-compressed xref streams (`Brotli-Prototype-FileA.pdf` → `1224×792` PNG, `302,360 B`).
+- **Official pure-Blood `image 0.1.0` (`decode_img.blood`):** Added zero-FFI, zero-capability `Dep { name: "image", source: .Blood }` and wired `image.jpeg_decode(input, image.Caps.default(), 1)` as the fast path in `decode_jpeg`, adding full **progressive JPEG (`SOF2`)**, `SOF1`, Adobe/JFIF/RGB component IDs, and restart-interval support with graceful fallback to the existing decoder.
+
+### Verified (Blood `0.0.25`)
+- `blood check`: **`ok: check`**
+- `blood test`: **`86 / 86 PASS`** (`executed=16`, `cached=70`, `failed=0`)
+- Release binary: **`1.40 MB`** (`pageblood_bench.exe`)
+- Offline corpus regression: MuPDF **`199 / 199 PASS (100.0%)`**, PDF.js **`1,112 / 1,134 PASS (98.1%)` (`19 PDF_ERROR`, `3 TIMEOUT`, `0` crashes)** — `PDF_ERROR` dropped `20 → 19` and `page index out of range` dropped `5 → 4` with `BrotliDecode`.
+
 ## [0.15.0] - 2026-12-27
 
 ### Added

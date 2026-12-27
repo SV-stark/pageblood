@@ -1,4 +1,5 @@
 Package {
     name: "pageblood"
-    version: "0.15.0"
+    version: "0.16.0"
+    deps: [Dep { name: "brotli", source: .Blood }, Dep { name: "image", source: .Blood }]
 }
