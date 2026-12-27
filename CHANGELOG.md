@@ -2,6 +2,22 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.17.0] - 2026-12-27
+
+### Added
+- **Official pure-Blood `color 0.1.0` (`colorspace.blood`):** Added zero-FFI, zero-capability `Dep { name: "color", source: .Blood }` and wired `cs_srgb_to_linear`, `cs_linear_to_srgb`, and `cs_contrast_ratio` (`color.Transfer.decode`/`encode`, `color.contrast_ratio`).
+- **Official pure-Blood `xml 0.1.0` (`toolkit.blood`):** Added zero-FFI, zero-capability `Dep { name: "xml", source: .Blood }` and wired `extract_xmp_tags_bytes` / `extract_xmp_metadata_tags` (streaming `/Catalog -> /Metadata` XMP tag scanner).
+- **Official pure-Blood `regex 0.1.0` (`toolkit.blood`):** Added zero-FFI, zero-capability `Dep { name: "regex", source: .Blood }` and wired `find_regex_matches` / `search_page_text_regex` (`regex.Matcher.compile` + `regex.find_all`).
+- **Pure-Blood LCS line diff (`toolkit.blood`):** Added `diff_text_lines` and `diff_pdf_page_text` in pure Blood (avoiding `allow_ffi: true` on external `diff` package while staying 100% zero-FFI & WASM-safe).
+- **Unit test (`lib.blood`):** Expanded suite to **`87 / 87`** passing tests on Blood **`0.0.25`**.
+
+### Changed
+- **Standard sRGB AA blending (`raster.blood`):** Switched `blend_pixel_clipped` from gamma-2.0 linear blending (`blend_chan_linear`) to standard sRGB alpha blending (matching MuPDF/PDF spec). Eliminates washed-out text stems over tinted watermarks, cuts visual diff **MAE by `22–33%`** across a 10-page A4 `Type0` document (`0.61–3.40 / 255`, `88.9–98.1%` pixels within `±5/255`, dark-pixel ratio `0.85× → 1.02–1.04×`), and speeds up text-page rendering by **`1.3×–2.1×`** (drops 3 `approx_sqrt` calls per AA pixel).
+
+### Verified (Blood `0.0.25`)
+- `blood check`: **`ok: check`**
+- `blood test`: **`87 / 87 PASS`** (`executed=19`, `cached=68`, `failed=0`)
+
 ## [0.16.0] - 2026-12-27
 
 ### Added

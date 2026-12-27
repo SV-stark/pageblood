@@ -305,9 +305,10 @@ fn blend_pixel_clipped(mut pm: Pixmap, x: u64, y: u64, col: Color, alpha: f64, c
     let sr = (clamp01(col.r) * 255.0 + 0.5).to_u8()
     let sg = (clamp01(col.g) * 255.0 + 0.5).to_u8()
     let sb = (clamp01(col.b) * 255.0 + 0.5).to_u8()
-    pm.rgb[idx] = blend_chan_linear(pm.rgb[idx], sr, a)
-    pm.rgb[idx + 1] = blend_chan_linear(pm.rgb[idx + 1], sg, a)
-    pm.rgb[idx + 2] = blend_chan_linear(pm.rgb[idx + 2], sb, a)
+    let inv = 1.0 - a
+    pm.rgb[idx] = (pm.rgb[idx].to_f64() * inv + sr.to_f64() * a + 0.5).to_u8()
+    pm.rgb[idx + 1] = (pm.rgb[idx + 1].to_f64() * inv + sg.to_f64() * a + 0.5).to_u8()
+    pm.rgb[idx + 2] = (pm.rgb[idx + 2].to_f64() * inv + sb.to_f64() * a + 0.5).to_u8()
     if ch == 4 { pm.rgb[idx + 3] = 255 }
 }
 

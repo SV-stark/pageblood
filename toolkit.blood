@@ -302,3 +302,160 @@ pub fn get_pdf_permissions(doc: PdfDoc) -> i64 {
         Option.None => 0,
     }
 }
+
+// Parse XML/XMP element tag names from raw bytes using the official pure-Blood `xml` scanner.
+pub fn extract_xmp_tags_bytes(data: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    if data.len() == 0 { return out }
+    let sc = xml.Scanner.new()
+    sc.push(data)
+    sc.finish()
+    let guard: u64 = 0
+    while guard < 10_000 {
+        guard = guard + 1
+        let step_res: Option<xml.Step> = try {
+            Option.Some(sc.next()?)
+        } catch {
+            _ => Option.None,
+        }
+        match step_res {
+            Option.Some(xml.Step.Token { token }) => {
+                match token.kind {
+                    xml.TokenKind.StartTag => {
+                        let buf = sc.buffer()
+                        if token.name_end <= buf.len() && token.name_start < token.name_end {
+                            out.push(bytes_to_ascii(buf[token.name_start..token.name_end]))
+                        }
+                    },
+                    xml.TokenKind.EmptyTag => {
+                        let buf = sc.buffer()
+                        if token.name_end <= buf.len() && token.name_start < token.name_end {
+                            out.push(bytes_to_ascii(buf[token.name_start..token.name_end]))
+                        }
+                    },
+                    _ => (),
+                }
+            },
+            _ => break,
+        }
+    }
+    out
+}
+
+// Extract XMP metadata element tag names from /Catalog -> /Metadata stream.
+pub fn extract_xmp_metadata_tags(doc: PdfDoc) -> Vec<str> {
+    let root_ref = match dict_get_ref(doc.trailer, "Root") {
+        Option.Some(rr) => rr,
+        Option.None => return [],
+    }
+    let cat_opt: Option<PdfObj> = try { Option.Some(get_object(doc, root_ref.num)?) } catch { PdfError { .. } => Option.None }
+    let cat = match cat_opt {
+        Option.Some(PdfObj.Dict(d)) => d,
+        _ => return [],
+    }
+    match dict_get(cat, "Metadata") {
+        Option.Some(meta_obj) => {
+            let mbytes: Vec<u8> = try { get_stream_bytes(doc, meta_obj.clone())? } catch { PdfError { .. } => [] }
+            extract_xmp_tags_bytes(mbytes)
+        },
+        Option.None => [],
+    }
+}
+
+// Return all regex matches inside `haystack` using the official pure-Blood `regex` package.
+pub fn find_regex_matches(haystack: str, pattern: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let m_opt: Option<regex.Matcher> = try {
+        Option.Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?)
+    } catch {
+        _ => Option.None,
+    }
+    match m_opt {
+        Option.Some(m) => {
+            let hbytes = std.bytes.of_str(haystack)
+            let spans = regex.find_all(m, haystack)
+            let i: u64 = 0
+            while i < spans.len() {
+                let s = spans[i]
+                if s.hi <= hbytes.len() && s.lo < s.hi {
+                    out.push(bytes_to_ascii(hbytes[s.lo..s.hi]))
+                }
+                i = i + 1
+            }
+        },
+        Option.None => (),
+    }
+    out
+}
+
+// Search a PDF page's extracted text with a regular expression.
+pub fn search_page_text_regex(doc: PdfDoc, page_index: u64, pattern: str) -> Vec<str> fails { PdfError } {
+    let txt = extract_page_text_clean(doc, page_index)?
+    find_regex_matches(txt, pattern)
+}
+
+fn split_lines_simple(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bs = std.bytes.of_str(s)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < bs.len() {
+        if bs[i] == 10u8 {
+            let end = if i > start && bs[i - 1] == 13u8 { i - 1 } else { i }
+            out.push(bytes_to_ascii(bs[start..end]))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start < bs.len() {
+        out.push(bytes_to_ascii(bs[start..bs.len()]))
+    }
+    out
+}
+
+// Pure-Blood LCS line diff (zero FFI, WASM-safe): returns (added, deleted, equal).
+pub fn diff_text_lines(a: str, b: str) -> (u64, u64, u64) {
+    let la = split_lines_simple(a)
+    let lb = split_lines_simple(b)
+    let na = la.len()
+    let nb = lb.len()
+    if na > 512 || nb > 512 {
+        let eq: u64 = 0
+        let mn = if na < nb { na } else { nb }
+        let i: u64 = 0
+        while i < mn {
+            if la[i] == lb[i] { eq = eq + 1 }
+            i = i + 1
+        }
+        return (nb - eq, na - eq, eq)
+    }
+    let cols = nb + 1
+    let dp: Vec<u64> = Vec.with_capacity<u64>((na + 1) * cols)
+    let k: u64 = 0
+    while k < (na + 1) * cols { dp.push(0); k = k + 1 }
+    let i: u64 = 1
+    while i <= na {
+        let j: u64 = 1
+        while j <= nb {
+            let idx = i * cols + j
+            if la[i - 1] == lb[j - 1] {
+                dp[idx] = dp[(i - 1) * cols + (j - 1)] + 1
+            } else {
+                let up = dp[(i - 1) * cols + j]
+                let lf = dp[i * cols + (j - 1)]
+                dp[idx] = if up >= lf { up } else { lf }
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    let lcs = dp[na * cols + nb]
+    (nb - lcs, na - lcs, lcs)
+}
+
+// Compare extracted text between two PDF documents on `page_index`.
+pub fn diff_pdf_page_text(doc_a: PdfDoc, doc_b: PdfDoc, page_index: u64) -> (u64, u64, u64) fails { PdfError } {
+    let ta = extract_page_text_clean(doc_a, page_index)?
+    let tb = extract_page_text_clean(doc_b, page_index)?
+    diff_text_lines(ta, tb)
+}

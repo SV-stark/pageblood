@@ -16,7 +16,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=c41224" alt="MIT License"></a>
 </p>
 
-**pageblood** parses, decrypts, extracts text from, and rasterizes PDFs using pure [Blood](https://github.com/anomalyco/blood) (`std.compress.deflate` + official zero-FFI `brotli` & `image` packages) — no C bindings, no PDFium/MuPDF, no JavaScript engine, and no native runtime dependencies. Run it natively on desktop/CLI or compile it to **~512 KB WebAssembly** for 100% client-side browser viewing.
+**pageblood** parses, decrypts, extracts text from, and rasterizes PDFs using pure [Blood](https://github.com/anomalyco/blood) (`std.compress.deflate` + official zero-FFI `brotli`, `image`, `color`, `xml`, & `regex` packages) — no C bindings, no PDFium/MuPDF, no JavaScript engine, and no native runtime dependencies. Run it natively on desktop/CLI or compile it to **~512 KB WebAssembly** for 100% client-side browser viewing.
 
 **[Try the live browser viewer (zero uploads, WebAssembly) →](https://sv-stark.github.io/pageblood/)**
 
@@ -71,7 +71,7 @@ Package {
     deps: [
         Dep {
             name: "pageblood"
-            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.16.0" }
+            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.17.0" }
         }
     ]
 }
@@ -240,7 +240,7 @@ blood check
 blood test --show-output
 ```
 
-The test suite (**`86` tests**, all passing on Blood `0.0.25`) covers stream filters, XRef repair, color spaces, ICC `curv`/`XYZ`/`mft1`/`mft2`, standard encodings, all 16 blend modes & knockout compositing, MD5/SHA/AES/RC4 cryptography & V5 permissions, CFF/Type 1 subroutines, TrueType `fpgm`/`prep`/`FDEF`/`CALL`/`SHPIX`/`DELTAP`, OpenType `GSUB` Types 1–4 & `GPOS` Types 1/2/4/6, JPX/MQ/IDWT primitives, vector stroke glyphs, dashed strokes, bbox-scoped polygon clipping, `/PatternType 1` tiling, `/SMask` compositing, RTL/Indic script detection, text spans/chars/JSON/search/hit-testing, RGBA8 tile caching, and end-to-end digital and scanned PDF rendering.
+The test suite (**`87` tests**, all passing on Blood `0.0.25`) covers stream filters (incl. `BrotliDecode`), XRef repair, color spaces, ICC `curv`/`XYZ`/`mft1`/`mft2`, `color` contrast/sRGB curves, `xml` XMP metadata scanning, `regex` text search, pure-Blood LCS line diff, standard encodings, all 16 blend modes & knockout compositing, MD5/SHA/AES/RC4 cryptography & V5 permissions, CFF/Type 1 subroutines, TrueType `fpgm`/`prep`/`FDEF`/`CALL`/`SHPIX`/`DELTAP`, OpenType `GSUB` Types 1–4 & `GPOS` Types 1/2/4/6, JPX/MQ/IDWT primitives, vector stroke glyphs, dashed strokes, bbox-scoped polygon clipping, `/PatternType 1` tiling, `/SMask` compositing, RTL/Indic script detection, text spans/chars/JSON/search/hit-testing, RGBA8 tile caching, and end-to-end digital and scanned PDF rendering.
 
 ---
 

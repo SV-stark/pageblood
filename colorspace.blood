@@ -469,6 +469,20 @@ pub fn eval_icc_mft2_lut_rgb(icc: [u8], r: f64, g: f64, b: f64) -> Option<Color>
 }
 
 // Evaluate an ICC profile RGB triplet: prefers mft2/mft1 CLUT, else applies rTRC/kTRC gamma + rXYZ/gXYZ/bXYZ matrix.
+pub fn cs_srgb_to_linear(v: f64) -> f64 {
+    color.Transfer.decode(color.Transfer.Srgb, clamp01(v))
+}
+
+pub fn cs_linear_to_srgb(v: f64) -> f64 {
+    color.Transfer.encode(color.Transfer.Srgb, clamp01(v))
+}
+
+pub fn cs_contrast_ratio(a: Color, b: Color) -> f64 {
+    let ca = color.Rgb.new(a.r.to_f32(), a.g.to_f32(), a.b.to_f32())
+    let cb = color.Rgb.new(b.r.to_f32(), b.g.to_f32(), b.b.to_f32())
+    color.contrast_ratio(ca, cb)
+}
+
 pub fn eval_icc_rgb_with_profile(icc: [u8], r: f64, g: f64, b: f64) -> Color {
     match eval_icc_mft2_lut_rgb(icc, r, g, b) {
         Option.Some(c) => return c,
