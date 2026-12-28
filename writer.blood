@@ -252,3 +252,88 @@ pub fn writer_finish(w: IncrementalWriter, orig_bytes: [u8]) -> Vec<u8> {
     out.push_bytes(std.bytes.of_str(" >>\nstartxref\n$xref_pos\n%%EOF\n"))
     std.bytes.Bytes.into_vec(move out)
 }
+
+fn next_free_obj_num(doc: PdfDoc) -> u64 {
+    let orig_size = match dict_get_int(doc.trailer, "Size") {
+        Option.Some(s) => if s > 0 { s.to_u64() } else { doc.xref.len() },
+        Option.None => doc.xref.len(),
+    }
+    let n = if orig_size > doc.xref.len() { orig_size } else { doc.xref.len() }
+    if n < 1 { 1 } else { n }
+}
+
+// Extract and/or reorder pages by 0-based page indices using an incremental update.
+// Original indirect objects and ancestor /Pages nodes remain intact, preserving
+// streams, fonts, resources, and inherited page attributes.
+pub fn extract_pages(doc: PdfDoc, page_indices: [u64]) -> Vec<u8> fails { PdfError } {
+    let pages = get_page_refs(doc)?
+    let kids = ""
+    let i: u64 = 0
+    while i < page_indices.len() {
+        let idx = page_indices[i]
+        if idx >= pages.len() {
+            fail PdfError { msg: "page index $idx out of range (pages=${pages.len()})", at: idx }
+        }
+        if i > 0 { kids.push(" ") }
+        kids.push("${pages[idx].num} ${pages[idx].gen} R")
+        i = i + 1
+    }
+    let new_pages_num = next_free_obj_num(doc)
+    let new_root_num = new_pages_num + 1
+    let w = writer_new(doc)
+    writer_put_obj(mut w, new_pages_num, 0, "<< /Type /Pages /Kids [$kids] /Count ${page_indices.len()} >>")
+    writer_put_obj(mut w, new_root_num, 0, "<< /Type /Catalog /Pages $new_pages_num 0 R >>")
+    w.root_ref = Option.Some(ObjRef { num: new_root_num, gen: 0 })
+    writer_finish(w, doc.bytes)
+}
+
+// Extract a half-open range of 0-based pages `[start_page, end_page)`.
+pub fn extract_page_range(doc: PdfDoc, start_page: u64, end_page: u64) -> Vec<u8> fails { PdfError } {
+    if end_page < start_page {
+        fail PdfError { msg: "invalid page range [$start_page, $end_page)", at: start_page }
+    }
+    let idxs: Vec<u64> = []
+    let i = start_page
+    while i < end_page {
+        idxs.push(i)
+        i = i + 1
+    }
+    extract_pages(doc, idxs)?
+}
+
+// Reorder pages according to the provided 0-based index list.
+pub fn reorder_pages(doc: PdfDoc, page_indices: [u64]) -> Vec<u8> fails { PdfError } {
+    extract_pages(doc, page_indices)?
+}
+
+// Split a PDF into one single-page PDF byte buffer per page.
+pub fn split_pdf(doc: PdfDoc) -> Vec<Vec<u8>> fails { PdfError } {
+    let pages = get_page_refs(doc)?
+    let out: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < pages.len() {
+        out.push(extract_pages(doc, [i])?)
+        i = i + 1
+    }
+    out
+}
+
+// Merge multiple PDFs into a single PDF in order.
+pub fn merge_pdfs(docs: [PdfDoc]) -> Vec<u8> fails { PdfError } {
+    if docs.len() == 0 {
+        fail PdfError { msg: "no PDFs to merge", at: 0 }
+    }
+    if docs.len() == 1 {
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(docs[0].bytes)
+        return std.bytes.Bytes.into_vec(move out)
+    }
+    let acc = merge_two_pdfs(docs[0], docs[1])?
+    let i: u64 = 2
+    while i < docs.len() {
+        let acc_doc = load_pdf(move acc)?
+        acc = merge_two_pdfs(acc_doc, docs[i])?
+        i = i + 1
+    }
+    acc
+}
