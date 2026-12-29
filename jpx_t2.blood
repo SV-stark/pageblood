@@ -61,33 +61,54 @@ pub fn jpx_tile_bounds(h: JpxMainHeader, tx: u64, ty: u64) -> (u64, u64, u64, u6
 }
 
 // ISO/IEC 15444-1 §E.1.1 scalar dequantization step size for subband index `sb_idx`
-// (0 = LL_N; then HL_N, LH_N, HH_N, ..., HL_1, LH_1, HH_1).
-pub fn jpx_compute_step_size(h: JpxMainHeader, sb_idx: u64) -> f64 {
+// with subband kind `sb_kind` (0=LL, 1=HL, 2=LH, 3=HH).
+// R_b = bpc + log2(gain_b), where gain_b is 0 (LL), 1 (HL/LH), 2 (HH).
+pub fn jpx_compute_step_size_for_band(h: JpxMainHeader, sb_idx: u64, sb_kind: u8) -> f64 {
     if h.q_style == 0 || h.q_exps.len() == 0 {
         return 1.0
     }
+    let gain: i64 = if sb_kind == 0 { 0 } else if sb_kind == 3 { 2 } else { 1 }
+    let r_b: i64 = h.bpc.to_i64() + gain
+    let eps: u64 = 0
+    let mu: u64 = 0
     if h.q_style == 1 {
-        let eps = h.q_exps[0]
-        let mu = if h.q_mants.len() > 0 { h.q_mants[0] } else { 0 }
-        let base_shift = h.bpc.to_i64() - eps.to_i64()
-        let scale = if base_shift >= 0 {
-            (1u64 << (if base_shift > 30 { 30 } else { base_shift }).to_u64()).to_f64()
-        } else {
-            1.0 / (1u64 << (if -base_shift > 30 { 30 } else { -base_shift }).to_u64()).to_f64()
-        }
-        return scale * (1.0 + mu.to_f64() / 2048.0)
+        // Scalar derived: epsilon_b = epsilon_0 - N_L + d (approximated via sb_idx level)
+        let d: i64 = if sb_idx == 0 { h.decomp_levels.to_i64() } else { h.decomp_levels.to_i64() - ((sb_idx.to_i64() - 1) / 3) }
+        let e0 = h.q_exps[0].to_i64() - h.decomp_levels.to_i64() + d
+        eps = if e0 > 0 { e0.to_u64() } else { 0 }
+        mu = if h.q_mants.len() > 0 { h.q_mants[0] } else { 0 }
+    } else {
+        let idx = if sb_idx < h.q_exps.len() { sb_idx } else { h.q_exps.len() - 1 }
+        eps = h.q_exps[idx]
+        mu = if idx < h.q_mants.len() { h.q_mants[idx] } else { 0 }
     }
-    // Scalar expounded (q_style == 2)
-    let idx = if sb_idx < h.q_exps.len() { sb_idx } else { h.q_exps.len() - 1 }
-    let eps = h.q_exps[idx]
-    let mu = if idx < h.q_mants.len() { h.q_mants[idx] } else { 0 }
-    let base_shift = h.bpc.to_i64() - eps.to_i64()
+    let base_shift = r_b - eps.to_i64()
     let scale = if base_shift >= 0 {
         (1u64 << (if base_shift > 30 { 30 } else { base_shift }).to_u64()).to_f64()
     } else {
         1.0 / (1u64 << (if -base_shift > 30 { 30 } else { -base_shift }).to_u64()).to_f64()
     }
     scale * (1.0 + mu.to_f64() / 2048.0)
+}
+
+pub fn jpx_compute_step_size(h: JpxMainHeader, sb_idx: u64) -> f64 {
+    let kind: u8 = if sb_idx == 0 { 0 } else { (((sb_idx - 1) % 3) + 1).to_u8() }
+    jpx_compute_step_size_for_band(h, sb_idx, kind)
+}
+
+// ISO/IEC 15444-1 §E.1.1: total magnitude bitplanes M_b = G + epsilon_b - 1.
+fn jpx_subband_num_bitplanes(h: JpxMainHeader, sb_idx: u64) -> u64 {
+    if h.q_exps.len() == 0 { return h.bpc }
+    let eps: u64 = if h.q_style == 1 {
+        let d: i64 = if sb_idx == 0 { h.decomp_levels.to_i64() } else { h.decomp_levels.to_i64() - ((sb_idx.to_i64() - 1) / 3) }
+        let e0 = h.q_exps[0].to_i64() - h.decomp_levels.to_i64() + d
+        if e0 > 0 { e0.to_u64() } else { 0 }
+    } else {
+        let idx = if sb_idx < h.q_exps.len() { sb_idx } else { h.q_exps.len() - 1 }
+        h.q_exps[idx]
+    }
+    let m_b = h.guard_bits + eps
+    if m_b > 1 { m_b - 1 } else { h.bpc }
 }
 
 pub fn jpx_parse_main_and_tiles(data: [u8]) -> Option<JpxMainHeader> {
@@ -950,8 +971,16 @@ fn jpx_reconstruct_tile_comp(
             let ll_h = if sb.res == 0 { 0 } else { jpx_ceil_div_pow2(ty1, d) - jpx_ceil_div_pow2(ty0, d) }
             let ox = if sb.kind == 1 || sb.kind == 3 { ll_w } else { 0 }
             let oy = if sb.kind == 2 || sb.kind == 3 { ll_h } else { 0 }
-            let coeffs = jpx_ebcot_t1_decode(cb.data, cb.bw, cb.bh, sb.kind, cb.zero_bp, h.bpc, cb.num_passes)
-            let step = if h.reversible { 1.0 } else { jpx_compute_step_size(h, sb.q_idx) }
+            let m_b = jpx_subband_num_bitplanes(h, sb.q_idx)
+            let coeffs = jpx_ebcot_t1_decode(cb.data, cb.bw, cb.bh, sb.kind, cb.zero_bp, m_b, cb.num_passes)
+            let step = if h.reversible { 1.0 } else { jpx_compute_step_size_for_band(h, sb.q_idx, sb.kind) }
+            // Align decoded magnitude bitplanes to ISO/IEC 15444-1 §E.1.1 step scale.
+            let num_bp_dec = if m_b > cb.zero_bp { m_b - cb.zero_bp } else { 0 }
+            let missing_bp: u64 = if num_bp_dec > 0 && cb.num_passes > 0 {
+                let full_bp = (cb.num_passes + 2) / 3
+                if num_bp_dec > full_bp { num_bp_dec - full_bp } else { 0 }
+            } else { 0 }
+            let r_bias: f64 = if missing_bp > 0 && missing_bp <= 30 { (1u64 << (missing_bp - 1)).to_f64() } else { 0.0 }
             let px0 = cb.cbx * h.cb_w
             let py0 = cb.cby * h.cb_h
             let ry: u64 = 0
@@ -963,7 +992,8 @@ fn jpx_reconstruct_tile_comp(
                     if h.reversible {
                         plane_i[dst] = v
                     } else {
-                        plane_f[dst] = v.to_f64() * step
+                        let fv = if v > 0 { v.to_f64() + r_bias } else if v < 0 { v.to_f64() - r_bias } else { 0.0 }
+                        plane_f[dst] = fv * step
                     }
                     rx = rx + 1
                 }
