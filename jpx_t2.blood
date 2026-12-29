@@ -841,6 +841,10 @@ pub fn jpx_ebcot_t1_decode(
                             } else {
                                 let any_nbr = (x > 0 && sig[idx - 1] != 0) || (x + 1 < bw && sig[idx + 1] != 0)
                                     || (y > 0 && sig[idx - bw] != 0) || (y + 1 < bh && sig[idx + bw] != 0)
+                                    || (x > 0 && y > 0 && sig[idx - bw - 1] != 0)
+                                    || (x + 1 < bw && y > 0 && sig[idx - bw + 1] != 0)
+                                    || (x > 0 && y + 1 < bh && sig[idx + bw - 1] != 0)
+                                    || (x + 1 < bw && y + 1 < bh && sig[idx + bw + 1] != 0)
                                 if any_nbr { 15 } else { 14 }
                             }
                             if mq_decode_cx(mut mq, mut ctxs[mr_cx]) != 0 {
