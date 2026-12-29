@@ -227,6 +227,67 @@ pub fn render_tiling_pattern_fill(
     }
 }
 
+// Matrix-aware /PatternType 1 tiling fill: maps destination pixel (x, y) through
+// the inverse pattern matrix `inv` (supporting translation, scaling, and Y-flip).
+pub fn render_tiling_pattern_fill_mat(
+    mut pm: Pixmap,
+    cell: Pixmap,
+    info: TilingPatternInfo,
+    pat_mat: Mat,
+    clip: ClipRect,
+    alpha: f64,
+) {
+    if cell.width == 0 || cell.height == 0 || alpha <= 0.0 { return () }
+    let inv = match mat_invert(pat_mat) {
+        Option.Some(m) => m,
+        Option.None => {
+            render_tiling_pattern_fill(mut pm, cell, info, clip, alpha)
+            return ()
+        },
+    }
+    let step_x = if info.x_step > 1.0 { info.x_step } else { cell.width.to_f64() }
+    let step_y = if info.y_step > 1.0 { info.y_step } else { cell.height.to_f64() }
+    let x0 = if clip.x0 > 0.0 { clip.x0.to_u64() } else { 0 }
+    let y0 = if clip.y0 > 0.0 { clip.y0.to_u64() } else { 0 }
+    let x1 = if clip.x1 < pm.width.to_f64() { clip.x1.to_u64() } else { pm.width }
+    let y1 = if clip.y1 < pm.height.to_f64() { clip.y1.to_u64() } else { pm.height }
+    let cw_f = cell.width.to_f64()
+    let ch_f = cell.height.to_f64()
+    let y = y0
+    while y < y1 {
+        let fy = y.to_f64() + 0.5
+        let x = x0
+        while x < x1 {
+            let (px, py) = mat_apply(inv, x.to_f64() + 0.5, fy)
+            // Positive floating-point modulo into [0, step)
+            let mx = px - (px / step_x).floor() * step_x
+            let my = py - (py / step_y).floor() * step_y
+            if mx >= 0.0 && mx < cw_f && my >= 0.0 && my < ch_f {
+                let cx = mx.to_u64()
+                let cy = my.to_u64()
+                if cx < cell.width && cy < cell.height {
+                    let sidx = (cy * cell.width + cx) * cell.channels
+                    if sidx + 2 < cell.rgb.len() {
+                        let sr = cell.rgb[sidx]
+                        let sg = cell.rgb[sidx + 1]
+                        let sb = cell.rgb[sidx + 2]
+                        if sr < 255u8 || sg < 255u8 || sb < 255u8 {
+                            let col = Color {
+                                r: sr.to_f64() / 255.0,
+                                g: sg.to_f64() / 255.0,
+                                b: sb.to_f64() / 255.0,
+                            }
+                            blend_pixel_clipped(mut pm, x, y, col, alpha, clip)
+                        }
+                    }
+                }
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
 pub fn render_type4_mesh_bytes(
     mut pm: Pixmap,
     data: [u8],

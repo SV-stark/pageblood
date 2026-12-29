@@ -912,6 +912,138 @@ pub fn otf_read_gpos_mark_to_mark_offset(sfnt: [u8], mark1_gid: u64, mark2_gid: 
     Option.None
 }
 
+// Count OpenType GPOS LookupType 5 (MarkToLig), 7 (ContextPos), and 8 (ChainContextPos) lookups.
+pub fn otf_count_gpos_context_lookups(sfnt: [u8]) -> u64 {
+    let (_, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gpos {
+        Option.Some(p) => p,
+        Option.None => return 0,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return 0 }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return 0 }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let hits: u64 = 0
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 2 <= sfnt.len() {
+            let ltype = otf_u16_be(sfnt, lookup)
+            if ltype == 5 || ltype == 7 || ltype == 8 { hits = hits + 1 }
+        }
+        li = li + 1
+    }
+    hits
+}
+
+// Check OpenType coverage-based chaining context subtable (Format 3) at `pos` in `gids`.
+// Shared by GSUB LookupType 6 Format 3 and GPOS LookupType 8 Format 3.
+fn otf_match_chain_fmt3(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> bool {
+    if st + 4 > sfnt.len() || otf_u16_be(sfnt, st) != 3 { return false }
+    let p = st + 2
+    let bt_count = otf_u16_be(sfnt, p)
+    p = p + 2
+    if p + bt_count * 2 + 2 > sfnt.len() || pos < bt_count { return false }
+    let bi: u64 = 0
+    while bi < bt_count {
+        let cov = st + otf_u16_be(sfnt, p + bi * 2)
+        if otf_coverage_index(sfnt, cov, gids[pos - 1 - bi]).is_none() { return false }
+        bi = bi + 1
+    }
+    p = p + bt_count * 2
+    let in_count = otf_u16_be(sfnt, p)
+    p = p + 2
+    if in_count == 0 || pos + in_count > gids.len() || p + in_count * 2 + 2 > sfnt.len() { return false }
+    let ii: u64 = 0
+    while ii < in_count {
+        let cov = st + otf_u16_be(sfnt, p + ii * 2)
+        if otf_coverage_index(sfnt, cov, gids[pos + ii]).is_none() { return false }
+        ii = ii + 1
+    }
+    p = p + in_count * 2
+    let la_count = otf_u16_be(sfnt, p)
+    p = p + 2
+    if p + la_count * 2 > sfnt.len() || pos + in_count + la_count > gids.len() { return false }
+    let li: u64 = 0
+    while li < la_count {
+        let cov = st + otf_u16_be(sfnt, p + li * 2)
+        if otf_coverage_index(sfnt, cov, gids[pos + in_count + li]).is_none() { return false }
+        li = li + 1
+    }
+    true
+}
+
+// Returns true if any GSUB LookupType 6 Format 3 rule matches `gids` at `pos`.
+pub fn otf_gsub_chain_context_matches(sfnt: [u8], gids: [u64], pos: u64) -> bool {
+    let (gsub, _) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gsub {
+        Option.Some(p) => p,
+        Option.None => return false,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return false }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return false }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 <= sfnt.len() && otf_u16_be(sfnt, lookup) == 6 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if otf_match_chain_fmt3(sfnt, st, gids, pos) { return true }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    false
+}
+
+// Returns true if any GPOS LookupType 8 Format 3 rule matches `gids` at `pos`.
+pub fn otf_gpos_chain_context_matches(sfnt: [u8], gids: [u64], pos: u64) -> bool {
+    let (_, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gpos {
+        Option.Some(p) => p,
+        Option.None => return false,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return false }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return false }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 <= sfnt.len() && otf_u16_be(sfnt, lookup) == 8 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if otf_match_chain_fmt3(sfnt, st, gids, pos) { return true }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    false
+}
+
 // Reorders Indic pre-base matras visually before their base consonant.
 fn reorder_indic_prebase_matras(cps: [u32]) -> Vec<u32> {
     let n = cps.len()

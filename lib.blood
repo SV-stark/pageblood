@@ -1256,6 +1256,26 @@ test "jpx_t2: Annex D stripe-scan Tier-1 and multi-tile decode" {
     }
 }
 
+test "matrix-aware tiling pattern fill and contextual GSUB/GPOS helpers" {
+    let cell = pixmap_white(4, 4)
+    cell.rgb[0] = 255u8; cell.rgb[1] = 0u8; cell.rgb[2] = 0u8
+    let pm = pixmap_white(8, 8)
+    let info = TilingPatternInfo {
+        paint_type: 1, tiling_type: 1, x_step: 4.0, y_step: 4.0,
+        bbox_x0: 0.0, bbox_y0: 0.0, bbox_x1: 4.0, bbox_y1: 4.0,
+    }
+    let m = Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 2.0, f: 2.0 }
+    render_tiling_pattern_fill_mat(mut pm, cell, info, m, ClipRect { x0: 0.0, y0: 0.0, x1: 8.0, y1: 8.0 }, 1.0)
+    // Red pixel at (0,0) shifted by (2,2) lands at (2,2)
+    let idx = (2 * 8 + 2) * 3
+    assert pm.rgb[idx] == 255u8 && pm.rgb[idx + 1] == 0u8 && pm.rgb[idx + 2] == 0u8
+
+    // Empty SFNT gracefully returns 0 / false
+    assert otf_count_gpos_context_lookups([]) == 0
+    assert !otf_gsub_chain_context_matches([], [1], 0)
+    assert !otf_gpos_chain_context_matches([], [1], 0)
+}
+
 test "session_compile_page caches display list" {
     let raw = std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>endobj\n4 0 obj<</Length 22>>stream\nq 1 0 0 rg 0 0 50 50 re f Q\nendstream endobj\ntrailer<</Size 5/Root 1 0 R>>\nstartxref\n0\n%%EOF\n")
     let sess = open_session(move raw, 1024 * 1024)?
