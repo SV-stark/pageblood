@@ -2351,7 +2351,19 @@ fn execute_xobject(
                                     },
                                     Option.None => (),
                                 }
-                                let smask_opt: Option<DecodedImage> = match dict_get(dict, "SMask") {
+                                let is_explicit_mask = false
+                                let mask_obj_opt: Option<view PdfObj> = match dict_get(dict, "SMask") {
+                                    Option.Some(smo) => Option.Some(smo),
+                                    Option.None => match dict_get(dict, "Mask") {
+                                        Option.Some(mo) => match mo {
+                                            PdfObj.Ref(_) => { is_explicit_mask = true; Option.Some(mo) },
+                                            PdfObj.Stream { .. } => { is_explicit_mask = true; Option.Some(mo) },
+                                            _ => Option.None,
+                                        },
+                                        Option.None => Option.None,
+                                    },
+                                }
+                                let smask_opt: Option<DecodedImage> = match mask_obj_opt {
                                     Option.Some(smo) => {
                                         match resolve(doc, smo.clone())? {
                                             PdfObj.Stream { dict: sdict, data_start: sstart, data_len: slen } => {
@@ -2420,15 +2432,19 @@ fn execute_xobject(
                                                             PdfError { .. } => Option.None,
                                                         }
                                                     }
-                                                    if invert_smask {
+                                                    if invert_smask || is_explicit_mask {
                                                         match raw_sm {
                                                             Option.Some(sm_im) => {
                                                                 let inv_data = match sm_im.data {
                                                                     ImgData.Gray8(px) => {
-                                                                        let out: Vec<u8> = Vec.with_capacity<u8>(px.len())
-                                                                        let ii: u64 = 0
-                                                                        while ii < px.len() { out.push(255u8 - px[ii]); ii = ii + 1 }
-                                                                        ImgData.Gray8(out)
+                                                                        if invert_smask {
+                                                                            let out: Vec<u8> = Vec.with_capacity<u8>(px.len())
+                                                                            let ii: u64 = 0
+                                                                            while ii < px.len() { out.push(255u8 - px[ii]); ii = ii + 1 }
+                                                                            ImgData.Gray8(out)
+                                                                        } else {
+                                                                            ImgData.Gray8(px)
+                                                                        }
                                                                     },
                                                                     ImgData.Mono1Bit(bs) => {
                                                                         let out: Vec<u8> = Vec.with_capacity<u8>(bs.len())
