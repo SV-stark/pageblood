@@ -362,6 +362,11 @@ fn jpx_clamp_u8(v: i64) -> u8 {
 //   parse_jpx_codestream -> jpx_ebcot_decode_block -> jpx_idwt_53_2d / jpx_idwt_97_2d
 //   -> optional RCT/ICT inverse color transform -> DC level shift -> DecodedImage.
 pub fn decode_jpx_image(input: [u8]) -> Option<DecodedImage> {
+    // Prefer full multi-tile Tier-2 -> Annex D Tier-1 -> multi-level IDWT decoder.
+    match jpx_decode_multitile(input) {
+        Option.Some(img) => return Option.Some(img),
+        Option.None => (),
+    }
     let info = parse_jpx_codestream(input)?
     if info.sod_start == 0 || info.sod_start >= info.sod_end || info.sod_end > input.len() {
         return Option.None

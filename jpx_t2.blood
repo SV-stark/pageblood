@@ -668,3 +668,454 @@ pub fn jpx_decode_tile_packets(
     let _ = li
     cbs
 }
+
+// ============================================================
+// Milestone 3: Annex D 4-Row Stripe-Scan Tier-1 Decoder,
+// Multi-Level 2D IDWT, and Full Multi-Tile ICT/RCT Assembly
+// ============================================================
+
+// ISO/IEC 15444-1 Tables D.1-D.3: zero-coding context (0..=8) from neighbor significance.
+fn jpx_zc_context(sb_kind: u8, h: u64, v: u64, d: u64) -> u64 {
+    if sb_kind == 3 {
+        // HH subband (Table D.3)
+        let hv = h + v
+        if d >= 3 { return 8 }
+        if d == 2 { return if hv >= 1 { 7 } else { 6 } }
+        if d == 1 { return if hv >= 2 { 5 } else if hv == 1 { 4 } else { 3 } }
+        return if hv >= 2 { 2 } else if hv == 1 { 1 } else { 0 }
+    }
+    // For HL (kind==1), swap H and V per Table D.2
+    let p = if sb_kind == 1 { v } else { h }
+    let s = if sb_kind == 1 { h } else { v }
+    if p == 2 { return 8 }
+    if p == 1 {
+        if s >= 1 { return 7 }
+        if d >= 1 { return 6 }
+        return 5
+    }
+    if s == 2 { return 4 }
+    if s == 1 { return 3 }
+    if d >= 2 { return 2 }
+    if d == 1 { return 1 }
+    0
+}
+
+// ISO/IEC 15444-1 Table D.5: sign-coding context (9..=13) and XOR prediction bit.
+fn jpx_sc_context(hc: i64, vc: i64) -> (u64, u8) {
+    let h: i64 = if hc > 0 { 1 } else if hc < 0 { -1 } else { 0 }
+    let v: i64 = if vc > 0 { 1 } else if vc < 0 { -1 } else { 0 }
+    if h == 0 && v == 0 { return (9, 0u8) }
+    if h == 0 { return (10, if v < 0 { 1u8 } else { 0u8 }) }
+    if v == 0 { return (11, if h < 0 { 1u8 } else { 0u8 }) }
+    if h == v { return (13, if h < 0 { 1u8 } else { 0u8 }) }
+    (12, if h < 0 { 1u8 } else { 0u8 })
+}
+
+// Full ISO/IEC 15444-1 Annex D 4-row stripe-scan EBCOT Tier-1 decoder.
+pub fn jpx_ebcot_t1_decode(
+    data: [u8],
+    bw: u64,
+    bh: u64,
+    sb_kind: u8,
+    zero_bp: u64,
+    bpc: u64,
+    max_passes: u64,
+) -> Vec<i64> {
+    let total = bw * bh
+    let coeffs: Vec<i64> = Vec.with_capacity<i64>(total)
+    let sig: Vec<u8> = Vec.with_capacity<u8>(total)
+    let sign: Vec<u8> = Vec.with_capacity<u8>(total)
+    let refined: Vec<u8> = Vec.with_capacity<u8>(total)
+    let visited: Vec<u8> = Vec.with_capacity<u8>(total)
+    let i: u64 = 0
+    while i < total {
+        coeffs.push(0)
+        sig.push(0)
+        sign.push(0)
+        refined.push(0)
+        visited.push(0)
+        i = i + 1
+    }
+    if bw == 0 || bh == 0 || data.len() == 0 || max_passes == 0 { return coeffs }
+
+    let num_bp = if bpc > zero_bp { bpc - zero_bp } else { 0 }
+    if num_bp == 0 { return coeffs }
+
+    let ctxs: Vec<MqContext> = Vec.with_capacity<MqContext>(19)
+    let ci: u64 = 0
+    while ci < 19 { ctxs.push(mq_context_new()); ci = ci + 1 }
+    // Table D.7 initial MQ states
+    ctxs[0].state = 4   // ZC all-zero
+    ctxs[17].state = 3  // RLC
+    ctxs[18].state = 46 // UNI
+
+    let mq = mq_new(data)
+    let passes_done: u64 = 0
+    let bp = num_bp
+    let first_bp = true
+
+    while bp > 0 && passes_done < max_passes {
+        bp = bp - 1
+        let bit_val: i64 = 1i64 << (if bp > 30 { 30 } else { bp }).to_i64()
+        let vi: u64 = 0
+        while vi < total { visited[vi] = 0; vi = vi + 1 }
+
+        // Pass 1: Significance Propagation (skipped on top bitplane)
+        if !first_bp && passes_done < max_passes {
+            let sy: u64 = 0
+            while sy < bh {
+                let s_end = if sy + 4 < bh { sy + 4 } else { bh }
+                let x: u64 = 0
+                while x < bw {
+                    let y = sy
+                    while y < s_end {
+                        let idx = y * bw + x
+                        if sig[idx] == 0 {
+                            let h: u64 = 0
+                            let v: u64 = 0
+                            let d: u64 = 0
+                            let hc: i64 = 0
+                            let vc: i64 = 0
+                            if x > 0 && sig[idx - 1] != 0 { h = h + 1; hc = hc + (if sign[idx - 1] != 0 { -1 } else { 1 }) }
+                            if x + 1 < bw && sig[idx + 1] != 0 { h = h + 1; hc = hc + (if sign[idx + 1] != 0 { -1 } else { 1 }) }
+                            if y > 0 && sig[idx - bw] != 0 { v = v + 1; vc = vc + (if sign[idx - bw] != 0 { -1 } else { 1 }) }
+                            if y + 1 < bh && sig[idx + bw] != 0 { v = v + 1; vc = vc + (if sign[idx + bw] != 0 { -1 } else { 1 }) }
+                            if x > 0 && y > 0 && sig[idx - bw - 1] != 0 { d = d + 1 }
+                            if x + 1 < bw && y > 0 && sig[idx - bw + 1] != 0 { d = d + 1 }
+                            if x > 0 && y + 1 < bh && sig[idx + bw - 1] != 0 { d = d + 1 }
+                            if x + 1 < bw && y + 1 < bh && sig[idx + bw + 1] != 0 { d = d + 1 }
+                            if h + v + d > 0 {
+                                visited[idx] = 1
+                                let zcx = jpx_zc_context(sb_kind, h, v, d)
+                                if mq_decode_cx(mut mq, mut ctxs[zcx]) != 0 {
+                                    sig[idx] = 1
+                                    let (scx, xor_bit) = jpx_sc_context(hc, vc)
+                                    sign[idx] = mq_decode_cx(mut mq, mut ctxs[scx]) ^ xor_bit
+                                    coeffs[idx] = bit_val
+                                }
+                            }
+                        }
+                        y = y + 1
+                    }
+                    x = x + 1
+                }
+                sy = sy + 4
+            }
+            passes_done = passes_done + 1
+        }
+
+        // Pass 2: Magnitude Refinement (skipped on top bitplane)
+        if !first_bp && passes_done < max_passes {
+            let sy: u64 = 0
+            while sy < bh {
+                let s_end = if sy + 4 < bh { sy + 4 } else { bh }
+                let x: u64 = 0
+                while x < bw {
+                    let y = sy
+                    while y < s_end {
+                        let idx = y * bw + x
+                        if sig[idx] != 0 && visited[idx] == 0 {
+                            let mr_cx: u64 = if refined[idx] != 0 {
+                                16
+                            } else {
+                                let any_nbr = (x > 0 && sig[idx - 1] != 0) || (x + 1 < bw && sig[idx + 1] != 0)
+                                    || (y > 0 && sig[idx - bw] != 0) || (y + 1 < bh && sig[idx + bw] != 0)
+                                if any_nbr { 15 } else { 14 }
+                            }
+                            if mq_decode_cx(mut mq, mut ctxs[mr_cx]) != 0 {
+                                coeffs[idx] = coeffs[idx] | bit_val
+                            }
+                            refined[idx] = 1
+                        }
+                        y = y + 1
+                    }
+                    x = x + 1
+                }
+                sy = sy + 4
+            }
+            passes_done = passes_done + 1
+        }
+
+        // Pass 3: Cleanup (4-row stripe with RLC when all 4 rows are insignificant)
+        if passes_done < max_passes {
+            let sy: u64 = 0
+            while sy < bh {
+                let s_end = if sy + 4 < bh { sy + 4 } else { bh }
+                let x: u64 = 0
+                while x < bw {
+                    let start_y = sy
+                    if s_end - sy == 4 {
+                        let i0 = sy * bw + x
+                        let all_insig = sig[i0] == 0 && visited[i0] == 0
+                            && sig[i0 + bw] == 0 && visited[i0 + bw] == 0
+                            && sig[i0 + 2 * bw] == 0 && visited[i0 + 2 * bw] == 0
+                            && sig[i0 + 3 * bw] == 0 && visited[i0 + 3 * bw] == 0
+                        if all_insig {
+                            if mq_decode_cx(mut mq, mut ctxs[17]) == 0 {
+                                x = x + 1
+                                continue
+                            }
+                            let b_hi = mq_decode_cx(mut mq, mut ctxs[18]).to_u64()
+                            let b_lo = mq_decode_cx(mut mq, mut ctxs[18]).to_u64()
+                            let run = (b_hi << 1) | b_lo
+                            start_y = sy + run
+                            let ridx = start_y * bw + x
+                            sig[ridx] = 1
+                            let hc: i64 = 0
+                            let vc: i64 = 0
+                            if x > 0 && sig[ridx - 1] != 0 { hc = hc + (if sign[ridx - 1] != 0 { -1 } else { 1 }) }
+                            if x + 1 < bw && sig[ridx + 1] != 0 { hc = hc + (if sign[ridx + 1] != 0 { -1 } else { 1 }) }
+                            if start_y > 0 && sig[ridx - bw] != 0 { vc = vc + (if sign[ridx - bw] != 0 { -1 } else { 1 }) }
+                            if start_y + 1 < bh && sig[ridx + bw] != 0 { vc = vc + (if sign[ridx + bw] != 0 { -1 } else { 1 }) }
+                            let (scx, xor_bit) = jpx_sc_context(hc, vc)
+                            sign[ridx] = mq_decode_cx(mut mq, mut ctxs[scx]) ^ xor_bit
+                            coeffs[ridx] = bit_val
+                            start_y = start_y + 1
+                        }
+                    }
+                    let y = start_y
+                    while y < s_end {
+                        let idx = y * bw + x
+                        if sig[idx] == 0 && visited[idx] == 0 {
+                            let h: u64 = 0
+                            let v: u64 = 0
+                            let d: u64 = 0
+                            let hc: i64 = 0
+                            let vc: i64 = 0
+                            if x > 0 && sig[idx - 1] != 0 { h = h + 1; hc = hc + (if sign[idx - 1] != 0 { -1 } else { 1 }) }
+                            if x + 1 < bw && sig[idx + 1] != 0 { h = h + 1; hc = hc + (if sign[idx + 1] != 0 { -1 } else { 1 }) }
+                            if y > 0 && sig[idx - bw] != 0 { v = v + 1; vc = vc + (if sign[idx - bw] != 0 { -1 } else { 1 }) }
+                            if y + 1 < bh && sig[idx + bw] != 0 { v = v + 1; vc = vc + (if sign[idx + bw] != 0 { -1 } else { 1 }) }
+                            if x > 0 && y > 0 && sig[idx - bw - 1] != 0 { d = d + 1 }
+                            if x + 1 < bw && y > 0 && sig[idx - bw + 1] != 0 { d = d + 1 }
+                            if x > 0 && y + 1 < bh && sig[idx + bw - 1] != 0 { d = d + 1 }
+                            if x + 1 < bw && y + 1 < bh && sig[idx + bw + 1] != 0 { d = d + 1 }
+                            let zcx = jpx_zc_context(sb_kind, h, v, d)
+                            if mq_decode_cx(mut mq, mut ctxs[zcx]) != 0 {
+                                sig[idx] = 1
+                                let (scx, xor_bit) = jpx_sc_context(hc, vc)
+                                sign[idx] = mq_decode_cx(mut mq, mut ctxs[scx]) ^ xor_bit
+                                coeffs[idx] = bit_val
+                            }
+                        }
+                        y = y + 1
+                    }
+                    x = x + 1
+                }
+                sy = sy + 4
+            }
+            passes_done = passes_done + 1
+        }
+        first_bp = false
+    }
+
+    i = 0
+    while i < total {
+        if sign[i] != 0 { coeffs[i] = -coeffs[i] }
+        i = i + 1
+    }
+    coeffs
+}
+
+// Reconstruct a single (tile, component) plane from decoded Tier-2 code-blocks
+// with multi-level 2D IDWT (5-3 reversible or CDF 9/7 irreversible).
+fn jpx_reconstruct_tile_comp(
+    h: JpxMainHeader,
+    tx0: u64, ty0: u64, tx1: u64, ty1: u64,
+    subs: [JpxSubband],
+    cbs: [JpxCodeBlockState],
+    comp: u64,
+) -> Vec<i64> {
+    let tw = if tx1 > tx0 { tx1 - tx0 } else { 0 }
+    let th = if ty1 > ty0 { ty1 - ty0 } else { 0 }
+    let plane_i: Vec<i64> = Vec.with_capacity<i64>(tw * th)
+    let plane_f: Vec<f64> = Vec.with_capacity<f64>(tw * th)
+    let k: u64 = 0
+    while k < tw * th {
+        plane_i.push(0)
+        plane_f.push(0.0)
+        k = k + 1
+    }
+    if tw == 0 || th == 0 { return plane_i }
+
+    let i: u64 = 0
+    while i < cbs.len() {
+        let cb = cbs[i]
+        if cb.comp == comp && cb.included && cb.data.len() > 0 && cb.bw > 0 && cb.bh > 0 && cb.sb_idx < subs.len() {
+            let sb = subs[cb.sb_idx]
+            let sw = if sb.x1 > sb.x0 { sb.x1 - sb.x0 } else { 0 }
+            let sh = if sb.y1 > sb.y0 { sb.y1 - sb.y0 } else { 0 }
+            let d = if sb.res == 0 { h.decomp_levels } else { h.decomp_levels - sb.res + 1 }
+            let ll_w = if sb.res == 0 { 0 } else { jpx_ceil_div_pow2(tx1, d) - jpx_ceil_div_pow2(tx0, d) }
+            let ll_h = if sb.res == 0 { 0 } else { jpx_ceil_div_pow2(ty1, d) - jpx_ceil_div_pow2(ty0, d) }
+            let ox = if sb.kind == 1 || sb.kind == 3 { ll_w } else { 0 }
+            let oy = if sb.kind == 2 || sb.kind == 3 { ll_h } else { 0 }
+            let coeffs = jpx_ebcot_t1_decode(cb.data, cb.bw, cb.bh, sb.kind, cb.zero_bp, h.bpc, cb.num_passes)
+            let step = if h.reversible { 1.0 } else { jpx_compute_step_size(h, sb.q_idx) }
+            let px0 = cb.cbx * h.cb_w
+            let py0 = cb.cby * h.cb_h
+            let ry: u64 = 0
+            while ry < cb.bh && py0 + ry < sh && oy + py0 + ry < th {
+                let rx: u64 = 0
+                while rx < cb.bw && px0 + rx < sw && ox + px0 + rx < tw {
+                    let v = coeffs[ry * cb.bw + rx]
+                    let dst = (oy + py0 + ry) * tw + (ox + px0 + rx)
+                    if h.reversible {
+                        plane_i[dst] = v
+                    } else {
+                        plane_f[dst] = v.to_f64() * step
+                    }
+                    rx = rx + 1
+                }
+                ry = ry + 1
+            }
+        }
+        i = i + 1
+    }
+
+    // Multi-level inverse DWT from coarsest level (d = decomp_levels) down to d = 1.
+    let d = h.decomp_levels
+    while d >= 1 {
+        let d1 = d - 1
+        let cw = jpx_ceil_div_pow2(tx1, d1) - jpx_ceil_div_pow2(tx0, d1)
+        let ch = jpx_ceil_div_pow2(ty1, d1) - jpx_ceil_div_pow2(ty0, d1)
+        if cw >= 2 && ch >= 2 && cw <= tw && ch <= th {
+            if h.reversible {
+                let sub_i: Vec<i64> = Vec.with_capacity<i64>(cw * ch)
+                let y: u64 = 0
+                while y < ch {
+                    let x: u64 = 0
+                    while x < cw { sub_i.push(plane_i[y * tw + x]); x = x + 1 }
+                    y = y + 1
+                }
+                jpx_idwt_53_2d(mut sub_i, cw, ch)
+                y = 0
+                while y < ch {
+                    let x: u64 = 0
+                    while x < cw { plane_i[y * tw + x] = sub_i[y * cw + x]; x = x + 1 }
+                    y = y + 1
+                }
+            } else {
+                let sub_f: Vec<f64> = Vec.with_capacity<f64>(cw * ch)
+                let y: u64 = 0
+                while y < ch {
+                    let x: u64 = 0
+                    while x < cw { sub_f.push(plane_f[y * tw + x]); x = x + 1 }
+                    y = y + 1
+                }
+                jpx_idwt_97_2d(mut sub_f, cw, ch)
+                y = 0
+                while y < ch {
+                    let x: u64 = 0
+                    while x < cw { plane_f[y * tw + x] = sub_f[y * cw + x]; x = x + 1 }
+                    y = y + 1
+                }
+            }
+        }
+        d = d - 1
+    }
+
+    if !h.reversible {
+        k = 0
+        while k < tw * th {
+            let fv = plane_f[k]
+            plane_i[k] = if fv >= 0.0 { (fv + 0.5).to_i64() } else { (fv - 0.5).to_i64() }
+            k = k + 1
+        }
+    }
+    plane_i
+}
+
+// End-to-end multi-tile JPEG 2000 decoder: parses all SOT/SOD tiles, decodes Tier-2
+// RLCP/LRCP packets, runs Annex D stripe-scan Tier-1 + multi-level 2D IDWT + ICT/RCT.
+pub fn jpx_decode_multitile(input: [u8]) -> Option<DecodedImage> {
+    let h = jpx_parse_main_and_tiles(input)?
+    if h.tiles.len() == 0 || h.width == 0 || h.height == 0 { return Option.None }
+    if h.width > 8192 || h.height > 8192 { return Option.None }
+    let (nx_tiles, ny_tiles) = jpx_tile_grid_dims(h)
+    if nx_tiles == 0 || ny_tiles == 0 { return Option.None }
+
+    let out_w = h.width - h.x_osiz
+    let out_h = h.height - h.y_osiz
+    let dc: i64 = if h.signed_samples { 0 } else { 1i64 << (if h.bpc > 1 && h.bpc <= 16 { h.bpc - 1 } else { 7 }).to_i64() }
+    let is_gray = h.components == 1
+    let gray_out: Vec<u8> = if is_gray { Vec.with_capacity<u8>(out_w * out_h) } else { [] }
+    let rgb_out: Vec<u8> = if !is_gray { Vec.with_capacity<u8>(out_w * out_h * 3) } else { [] }
+    if is_gray {
+        let i: u64 = 0
+        while i < out_w * out_h { gray_out.push(0); i = i + 1 }
+    } else {
+        let i: u64 = 0
+        while i < out_w * out_h * 3 { rgb_out.push(0); i = i + 1 }
+    }
+
+    let ty: u64 = 0
+    while ty < ny_tiles {
+        let tx: u64 = 0
+        while tx < nx_tiles {
+            let tidx = ty * nx_tiles + tx
+            let (tx0, ty0, tx1, ty1) = jpx_tile_bounds(h, tx, ty)
+            let tw = if tx1 > tx0 { tx1 - tx0 } else { 0 }
+            let th = if ty1 > ty0 { ty1 - ty0 } else { 0 }
+            let tbytes = jpx_collect_tile_bytes(input, h, tidx)
+            if tw > 0 && th > 0 && tbytes.len() > 0 {
+                let subs = jpx_build_subbands(tx0, ty0, tx1, ty1, h.decomp_levels, h.cb_w, h.cb_h)
+                let cbs = jpx_decode_tile_packets(h, tx0, ty0, tx1, ty1, tbytes)
+                let p0 = jpx_reconstruct_tile_comp(h, tx0, ty0, tx1, ty1, subs, cbs, 0)
+                if is_gray {
+                    let y: u64 = 0
+                    while y < th {
+                        let x: u64 = 0
+                        while x < tw {
+                            let gx = tx0 - h.x_osiz + x
+                            let gy = ty0 - h.y_osiz + y
+                            gray_out[gy * out_w + gx] = jpx_clamp_u8(p0[y * tw + x] + dc)
+                            x = x + 1
+                        }
+                        y = y + 1
+                    }
+                } else {
+                    let p1 = if h.components >= 2 { jpx_reconstruct_tile_comp(h, tx0, ty0, tx1, ty1, subs, cbs, 1) } else { p0.clone() }
+                    let p2 = if h.components >= 3 { jpx_reconstruct_tile_comp(h, tx0, ty0, tx1, ty1, subs, cbs, 2) } else { p0.clone() }
+                    let y: u64 = 0
+                    while y < th {
+                        let x: u64 = 0
+                        while x < tw {
+                            let si = y * tw + x
+                            let gx = tx0 - h.x_osiz + x
+                            let gy = ty0 - h.y_osiz + y
+                            let di = (gy * out_w + gx) * 3
+                            if h.mct != 0 && h.components >= 3 {
+                                if h.reversible {
+                                    let (r, g, b) = jpx_rct_inverse(p0[si] + dc, p1[si], p2[si])
+                                    rgb_out[di] = jpx_clamp_u8(r)
+                                    rgb_out[di + 1] = jpx_clamp_u8(g)
+                                    rgb_out[di + 2] = jpx_clamp_u8(b)
+                                } else {
+                                    let (r, g, b) = jpx_ict_inverse((p0[si] + dc).to_f64(), p1[si].to_f64(), p2[si].to_f64())
+                                    rgb_out[di] = jpx_clamp_u8((r + 0.5).to_i64())
+                                    rgb_out[di + 1] = jpx_clamp_u8((g + 0.5).to_i64())
+                                    rgb_out[di + 2] = jpx_clamp_u8((b + 0.5).to_i64())
+                                }
+                            } else {
+                                rgb_out[di] = jpx_clamp_u8(p0[si] + dc)
+                                rgb_out[di + 1] = jpx_clamp_u8(p1[si] + dc)
+                                rgb_out[di + 2] = jpx_clamp_u8(p2[si] + dc)
+                            }
+                            x = x + 1
+                        }
+                        y = y + 1
+                    }
+                }
+            }
+            tx = tx + 1
+        }
+        ty = ty + 1
+    }
+
+    if is_gray {
+        Option.Some(DecodedImage { width: out_w, height: out_h, data: ImgData.Gray8(gray_out) })
+    } else {
+        Option.Some(DecodedImage { width: out_w, height: out_h, data: ImgData.Rgb8(rgb_out) })
+    }
+}
