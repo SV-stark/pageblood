@@ -109,16 +109,17 @@ pub fn decode_jbig2_image(input: [u8], globals: [u8], width: u64, height: u64) -
             return Option.Some(DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(dst) })
         }
         // Immediate generic region (38 = lossless, 39 = immediate)
+        // ISO/IEC 14492 §7.4.6: 17-byte region segment info (4w+4h+4x+4y+1comb) + 1-byte flags at off+17
         if (s.seg_type == 38 || s.seg_type == 39) && s.data_start + 18 <= input.len() {
             let off = s.data_start
             let rw = jb_u32_be(input, off).to_u64()
             let rh = jb_u32_be(input, off + 4).to_u64()
-            let gflags = input[off + 16]
+            let gflags = input[off + 17]
             let is_mmr = (gflags & 0x01) != 0
             let use_w = if rw > 0 { rw } else { width }
             let use_h = if rh > 0 { rh } else { height }
             if is_mmr {
-                let hdr_end = off + 17
+                let hdr_end = off + 18
                 if hdr_end < input.len() {
                     let payload = input[hdr_end..input.len()]
                     return Option.Some(decode_ccitt_g4(payload, use_w, use_h, true))

@@ -1197,11 +1197,11 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
                             g_f = g_c * k_inv
                             b_f = b_c * k_inv
                         } else if has_adobe {
-                            // Adobe CMYK: stored as inverted (255-C, 255-M, 255-Y, 255-K)
-                            let k_inv = c3 / 255.0
-                            r_f = c0 * k_inv
-                            g_f = c1 * k_inv
-                            b_f = c2 * k_inv
+                            // Adobe APP14 tr=0 CMYK in PDF /DeviceCMYK: uninverted (C, M, Y, K)
+                            let k_inv = (255.0 - c3) / 255.0
+                            r_f = (255.0 - c0) * k_inv
+                            g_f = (255.0 - c1) * k_inv
+                            b_f = (255.0 - c2) * k_inv
                         } else {
                             // Standard uninverted CMYK
                             let k_inv = (255.0 - c3) / 255.0
