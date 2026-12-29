@@ -1550,7 +1550,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                         } else {
                                             Option.None
                                         }
-                                        let hoisted_charset: Option<u64> = if cff_b.len() > 0 && cff_off > 0 && is_cid {
+                                        let hoisted_charset: Option<u64> = if cff_b.len() > 0 && cff_off > 0 {
                                             cff_find_charset_offset(cff_b)
                                         } else {
                                             Option.None
