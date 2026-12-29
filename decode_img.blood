@@ -869,14 +869,36 @@ fn jpeg_header_is_cmyk(input: [u8]) -> bool {
     false
 }
 
+fn jpeg_header_is_progressive(input: [u8]) -> bool {
+    let p: u64 = 2
+    while p + 1 < input.len() {
+        if input[p] != 255 { break }
+        while p < input.len() && input[p] == 255 { p = p + 1 }
+        if p >= input.len() { break }
+        let marker = input[p]
+        p = p + 1
+        if marker == 217 || marker == 218 { break } // EOI / SOS
+        if marker == 216 || marker == 1 { continue }
+        if p + 2 > input.len() { break }
+        let mlen = jpeg_u16(input, p)
+        if mlen < 2 || p + mlen > input.len() { break }
+        if marker == 194 { return true } // SOF2 progressive
+        if marker == 192 || marker == 193 { return false }
+        p = p + mlen
+    }
+    false
+}
+
 pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     if input.len() < 4 || input[0] != 255 || input[1] != 216 {
         return Option.None
     }
     let is_cmyk = jpeg_header_is_cmyk(input)
-    // Fast path: official pure-Blood `image` crate (SOF0/SOF1/SOF2 progressive JPEG, faster than libjpeg-turbo).
-    // Skip for 4-component CMYK/YCCK JPEGs so we decode all 4 channels with Adobe APP14 transform & DRI/RST.
-    let fast_img: Option<image.Image> = if is_cmyk {
+    let is_prog = jpeg_header_is_progressive(input)
+    // Fast path: official pure-Blood `image` crate for SOF2 progressive JPEGs.
+    // Baseline SOF0/SOF1 and 4-component CMYK/YCCK JPEGs use the full-resolution pure-Blood IDCT decoder
+    // to avoid `image.jpeg_decode` DC/blur artifacts on 4:2:0 baseline photos and preserve APP14 CMYK/YCCK.
+    let fast_img: Option<image.Image> = if is_cmyk || !is_prog {
         Option.None
     } else {
         try {
