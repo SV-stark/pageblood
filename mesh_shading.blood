@@ -207,7 +207,19 @@ pub fn render_tiling_pattern_fill(
         while x < x1 {
             let cx = (x % step_x) % cell.width
             let sidx = (cy * cell.width + cx) * cell.channels
-            if sidx + 2 < cell.rgb.len() {
+            if cell.channels == 4 {
+                if sidx + 3 < cell.rgb.len() {
+                    let sa = cell.rgb[sidx + 3].to_f64() / 255.0
+                    if sa > 0.001 {
+                        let col = Color {
+                            r: cell.rgb[sidx].to_f64() / 255.0,
+                            g: cell.rgb[sidx + 1].to_f64() / 255.0,
+                            b: cell.rgb[sidx + 2].to_f64() / 255.0,
+                        }
+                        blend_pixel_clipped(mut pm, x, y, col, alpha * sa, clip)
+                    }
+                }
+            } else if sidx + 2 < cell.rgb.len() {
                 let sr = cell.rgb[sidx]
                 let sg = cell.rgb[sidx + 1]
                 let sb = cell.rgb[sidx + 2]

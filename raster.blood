@@ -141,6 +141,17 @@ pub fn pixmap_white_rgba(width: u64, height: u64) -> Pixmap {
     Pixmap { width: width, height: height, channels: 4, rgb: rgba }
 }
 
+pub fn pixmap_clear_rgba(width: u64, height: u64) -> Pixmap {
+    let n = width * height * 4
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        rgba.push(0)
+        i = i + 1
+    }
+    Pixmap { width: width, height: height, channels: 4, rgb: rgba }
+}
+
 fn clamp01(x: f64) -> f64 {
     if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
 }
@@ -158,13 +169,26 @@ fn blend_pixel_bm(mut pm: Pixmap, x: u64, y: u64, col: Color, alpha: f64, mode: 
     let dg = pm.rgb[idx + 1].to_f64() / 255.0
     let db = pm.rgb[idx + 2].to_f64() / 255.0
     let (br, bg, bb) = apply_blend_mode(mode, dr, dg, db, col.r, col.g, col.b)
-    let rr = clamp01(br * a + dr * inv) * 255.0 + 0.5
-    let rg = clamp01(bg * a + dg * inv) * 255.0 + 0.5
-    let rb = clamp01(bb * a + db * inv) * 255.0 + 0.5
-    pm.rgb[idx] = rr.to_u8()
-    pm.rgb[idx + 1] = rg.to_u8()
-    pm.rgb[idx + 2] = rb.to_u8()
-    if ch == 4 { pm.rgb[idx + 3] = 255 }
+    if ch == 4 {
+        let da = pm.rgb[idx + 3].to_f64() / 255.0
+        let oa = a + da * inv
+        if oa > 0.0001 {
+            let rr = clamp01((br * a + dr * da * inv) / oa) * 255.0 + 0.5
+            let rg = clamp01((bg * a + dg * da * inv) / oa) * 255.0 + 0.5
+            let rb = clamp01((bb * a + db * da * inv) / oa) * 255.0 + 0.5
+            pm.rgb[idx] = rr.to_u8()
+            pm.rgb[idx + 1] = rg.to_u8()
+            pm.rgb[idx + 2] = rb.to_u8()
+            pm.rgb[idx + 3] = (clamp01(oa) * 255.0 + 0.5).to_u8()
+        }
+    } else {
+        let rr = clamp01(br * a + dr * inv) * 255.0 + 0.5
+        let rg = clamp01(bg * a + dg * inv) * 255.0 + 0.5
+        let rb = clamp01(bb * a + db * inv) * 255.0 + 0.5
+        pm.rgb[idx] = rr.to_u8()
+        pm.rgb[idx + 1] = rg.to_u8()
+        pm.rgb[idx + 2] = rb.to_u8()
+    }
 }
 
 fn fill_rect_bm(mut pm: Pixmap, rx0: f64, ry0: f64, rx1: f64, ry1: f64, col: Color, alpha: f64, mode: BlendMode, clip: ClipRect) {
@@ -302,14 +326,27 @@ fn blend_pixel_clipped(mut pm: Pixmap, x: u64, y: u64, col: Color, alpha: f64, c
     let a = clamp01(alpha)
     let ch = pm.channels
     let idx = (y * pm.width + x) * ch
-    let sr = (clamp01(col.r) * 255.0 + 0.5).to_u8()
-    let sg = (clamp01(col.g) * 255.0 + 0.5).to_u8()
-    let sb = (clamp01(col.b) * 255.0 + 0.5).to_u8()
+    let sr = clamp01(col.r)
+    let sg = clamp01(col.g)
+    let sb = clamp01(col.b)
     let inv = 1.0 - a
-    pm.rgb[idx] = (pm.rgb[idx].to_f64() * inv + sr.to_f64() * a + 0.5).to_u8()
-    pm.rgb[idx + 1] = (pm.rgb[idx + 1].to_f64() * inv + sg.to_f64() * a + 0.5).to_u8()
-    pm.rgb[idx + 2] = (pm.rgb[idx + 2].to_f64() * inv + sb.to_f64() * a + 0.5).to_u8()
-    if ch == 4 { pm.rgb[idx + 3] = 255 }
+    if ch == 4 {
+        let dr = pm.rgb[idx].to_f64() / 255.0
+        let dg = pm.rgb[idx + 1].to_f64() / 255.0
+        let db = pm.rgb[idx + 2].to_f64() / 255.0
+        let da = pm.rgb[idx + 3].to_f64() / 255.0
+        let oa = a + da * inv
+        if oa > 0.0001 {
+            pm.rgb[idx] = (clamp01((sr * a + dr * da * inv) / oa) * 255.0 + 0.5).to_u8()
+            pm.rgb[idx + 1] = (clamp01((sg * a + dg * da * inv) / oa) * 255.0 + 0.5).to_u8()
+            pm.rgb[idx + 2] = (clamp01((sb * a + db * da * inv) / oa) * 255.0 + 0.5).to_u8()
+            pm.rgb[idx + 3] = (clamp01(oa) * 255.0 + 0.5).to_u8()
+        }
+    } else {
+        pm.rgb[idx] = (pm.rgb[idx].to_f64() * inv + sr * 255.0 * a + 0.5).to_u8()
+        pm.rgb[idx + 1] = (pm.rgb[idx + 1].to_f64() * inv + sg * 255.0 * a + 0.5).to_u8()
+        pm.rgb[idx + 2] = (pm.rgb[idx + 2].to_f64() * inv + sb * 255.0 * a + 0.5).to_u8()
+    }
 }
 
 // Fast path for axis-aligned rectangle fills (common in forms, tables, and borders).
@@ -2954,7 +2991,7 @@ fn execute_content_stream(
                                                 let ch = if ch_raw < 1 { 1 } else if ch_raw > 1024 { 1024 } else { ch_raw }
                                                 let pbytes: Vec<u8> = if cw * ch <= 524_288 { try { get_stream_bytes_cached(doc, mut cache, pref.clone())? } catch { PdfError { .. } => [] } } else { [] }
                                                 if pbytes.len() > 0 {
-                                                    let cell_pm = pixmap_white(cw, ch)
+                                                    let cell_pm = pixmap_clear_rgba(cw, ch)
                                                     let (pfonts, pgs, pxobjs) = load_resources_from_dict(doc, pdict)?
                                                     let pshadings = load_shadings_from_dict(doc, pdict)?
                                                     let p_gs = default_gstate(cw.to_f64(), ch.to_f64())
@@ -3016,7 +3053,7 @@ fn execute_content_stream(
                                                 let ch = if ch_raw < 1 { 1 } else if ch_raw > 1024 { 1024 } else { ch_raw }
                                                 let pbytes: Vec<u8> = if cw * ch <= 524_288 { try { get_stream_bytes_cached(doc, mut cache, pref.clone())? } catch { PdfError { .. } => [] } } else { [] }
                                                 if pbytes.len() > 0 {
-                                                    let cell_pm = pixmap_white(cw, ch)
+                                                    let cell_pm = pixmap_clear_rgba(cw, ch)
                                                     let (pfonts, pgs, pxobjs) = load_resources_from_dict(doc, pdict)?
                                                     let pshadings = load_shadings_from_dict(doc, pdict)?
                                                     let p_gs = default_gstate(cw.to_f64(), ch.to_f64())
