@@ -1,0 +1,348 @@
+namespace pageblood
+
+// ISO/IEC 15444-1 JPEG 2000 multi-tile codestream & Tier-2 packet header primitives.
+// Milestone 1: full SIZ/COD/QCD parsing, multi-tile SOT/SOD collection, 0xFF-stuffed
+// packet bitreader, Table B.4 coding-pass VLC, §B.10.7.2 Lblock length decoding,
+// and §E.1.1 scalar dequantization step sizes.
+
+pub struct JpxTilePart {
+    pub tile_index: u64,
+    pub part_index: u64,
+    pub data_start: u64,
+    pub data_end: u64,
+}
+
+pub struct JpxMainHeader {
+    pub width: u64,
+    pub height: u64,
+    pub x_osiz: u64,
+    pub y_osiz: u64,
+    pub tile_w: u64,
+    pub tile_h: u64,
+    pub xt_osiz: u64,
+    pub yt_osiz: u64,
+    pub components: u64,
+    pub bpc: u64,
+    pub signed_samples: bool,
+    pub prog_order: u8,     // 0=LRCP, 1=RLCP, 2=RPCL, 3=PCRL, 4=CPRL
+    pub num_layers: u64,
+    pub mct: u8,
+    pub decomp_levels: u64,
+    pub cb_w: u64,
+    pub cb_h: u64,
+    pub cb_style: u8,
+    pub reversible: bool,   // true = 5-3 reversible, false = CDF 9/7 irreversible
+    pub q_style: u8,        // 0=none, 1=scalar derived, 2=scalar expounded
+    pub guard_bits: u64,
+    pub q_exps: Vec<u64>,
+    pub q_mants: Vec<u64>,
+    pub tiles: Vec<JpxTilePart>,
+}
+
+pub fn jpx_tile_grid_dims(h: JpxMainHeader) -> (u64, u64) {
+    if h.tile_w == 0 || h.tile_h == 0 || h.width <= h.x_osiz || h.height <= h.y_osiz {
+        return (0, 0)
+    }
+    let nx = (h.width - h.xt_osiz + h.tile_w - 1) / h.tile_w
+    let ny = (h.height - h.yt_osiz + h.tile_h - 1) / h.tile_h
+    (nx, ny)
+}
+
+pub fn jpx_tile_bounds(h: JpxMainHeader, tx: u64, ty: u64) -> (u64, u64, u64, u64) {
+    let raw_x0 = h.xt_osiz + tx * h.tile_w
+    let raw_y0 = h.yt_osiz + ty * h.tile_h
+    let raw_x1 = raw_x0 + h.tile_w
+    let raw_y1 = raw_y0 + h.tile_h
+    let x0 = if raw_x0 > h.x_osiz { raw_x0 } else { h.x_osiz }
+    let y0 = if raw_y0 > h.y_osiz { raw_y0 } else { h.y_osiz }
+    let x1 = if raw_x1 < h.width { raw_x1 } else { h.width }
+    let y1 = if raw_y1 < h.height { raw_y1 } else { h.height }
+    (x0, y0, x1, y1)
+}
+
+// ISO/IEC 15444-1 §E.1.1 scalar dequantization step size for subband index `sb_idx`
+// (0 = LL_N; then HL_N, LH_N, HH_N, ..., HL_1, LH_1, HH_1).
+pub fn jpx_compute_step_size(h: JpxMainHeader, sb_idx: u64) -> f64 {
+    if h.q_style == 0 || h.q_exps.len() == 0 {
+        return 1.0
+    }
+    if h.q_style == 1 {
+        let eps = h.q_exps[0]
+        let mu = if h.q_mants.len() > 0 { h.q_mants[0] } else { 0 }
+        let base_shift = h.bpc.to_i64() - eps.to_i64()
+        let scale = if base_shift >= 0 {
+            (1u64 << (if base_shift > 30 { 30 } else { base_shift }).to_u64()).to_f64()
+        } else {
+            1.0 / (1u64 << (if -base_shift > 30 { 30 } else { -base_shift }).to_u64()).to_f64()
+        }
+        return scale * (1.0 + mu.to_f64() / 2048.0)
+    }
+    // Scalar expounded (q_style == 2)
+    let idx = if sb_idx < h.q_exps.len() { sb_idx } else { h.q_exps.len() - 1 }
+    let eps = h.q_exps[idx]
+    let mu = if idx < h.q_mants.len() { h.q_mants[idx] } else { 0 }
+    let base_shift = h.bpc.to_i64() - eps.to_i64()
+    let scale = if base_shift >= 0 {
+        (1u64 << (if base_shift > 30 { 30 } else { base_shift }).to_u64()).to_f64()
+    } else {
+        1.0 / (1u64 << (if -base_shift > 30 { 30 } else { -base_shift }).to_u64()).to_f64()
+    }
+    scale * (1.0 + mu.to_f64() / 2048.0)
+}
+
+pub fn jpx_parse_main_and_tiles(data: [u8]) -> Option<JpxMainHeader> {
+    let cs_start = find_jpx_codestream_start(data)?
+    let p = cs_start + 2 // skip SOC (0xFF4F)
+    let width: u64 = 0
+    let height: u64 = 0
+    let x_osiz: u64 = 0
+    let y_osiz: u64 = 0
+    let tile_w: u64 = 0
+    let tile_h: u64 = 0
+    let xt_osiz: u64 = 0
+    let yt_osiz: u64 = 0
+    let components: u64 = 0
+    let bpc: u64 = 8
+    let signed_samples = false
+    let prog_order: u8 = 0
+    let num_layers: u64 = 1
+    let mct: u8 = 0
+    let decomp_levels: u64 = 0
+    let cb_w: u64 = 64
+    let cb_h: u64 = 64
+    let cb_style: u8 = 0
+    let reversible = true
+    let q_style: u8 = 0
+    let guard_bits: u64 = 0
+    let q_exps: Vec<u64> = []
+    let q_mants: Vec<u64> = []
+    let tiles: Vec<JpxTilePart> = []
+
+    // Main header loop up to first SOT (0xFF90) or SOD (0xFF93).
+    while p + 2 <= data.len() {
+        if data[p] != 0xFF { break }
+        let m = data[p + 1]
+        if m == 0xD9 { break } // EOC
+        if m == 0x90 { break } // first SOT begins tile-part loop
+        if m == 0x93 {         // SOD without SOT (single-tile shorthand)
+            let sod_start = p + 2
+            let sod_end = data.len()
+            let scan = sod_start
+            while scan + 1 < data.len() {
+                if data[scan] == 0xFF && data[scan + 1] == 0xD9 { sod_end = scan; break }
+                scan = scan + 1
+            }
+            tiles.push(JpxTilePart { tile_index: 0, part_index: 0, data_start: sod_start, data_end: sod_end })
+            p = sod_end
+            break
+        }
+        if p + 4 > data.len() { break }
+        let seg_len = jb_u16_be(data, p + 2)
+        if seg_len < 2 || p + 2 + seg_len > data.len() { break }
+        let body = p + 4
+        if m == 0x51 && seg_len >= 38 { // SIZ (ISO/IEC 15444-1 Table A.9)
+            width = jb_u32_be(data, body + 2).to_u64()
+            height = jb_u32_be(data, body + 6).to_u64()
+            x_osiz = jb_u32_be(data, body + 10).to_u64()
+            y_osiz = jb_u32_be(data, body + 14).to_u64()
+            tile_w = jb_u32_be(data, body + 18).to_u64()
+            tile_h = jb_u32_be(data, body + 22).to_u64()
+            xt_osiz = jb_u32_be(data, body + 26).to_u64()
+            yt_osiz = jb_u32_be(data, body + 30).to_u64()
+            components = jb_u16_be(data, body + 34)
+            if body + 36 < data.len() {
+                let ssiz = data[body + 36]
+                signed_samples = (ssiz & 0x80) != 0
+                bpc = (ssiz.to_u64() & 0x7F) + 1
+            }
+        } else if m == 0x52 && seg_len >= 12 { // COD (Table A.12)
+            prog_order = data[body + 1]
+            num_layers = jb_u16_be(data, body + 2)
+            mct = data[body + 4]
+            decomp_levels = data[body + 5].to_u64()
+            let cw_exp = (data[body + 6].to_u64() & 0x0F) + 2
+            let ch_exp = (data[body + 7].to_u64() & 0x0F) + 2
+            if cw_exp <= 10 { cb_w = 1u64 << cw_exp }
+            if ch_exp <= 10 { cb_h = 1u64 << ch_exp }
+            cb_style = data[body + 8]
+            reversible = data[body + 9] == 1
+        } else if m == 0x5C && seg_len >= 3 { // QCD (Table A.28)
+            let sqcd = data[body]
+            q_style = sqcd & 0x1F
+            guard_bits = (sqcd >> 5).to_u64()
+            q_exps = []
+            q_mants = []
+            let qp = body + 1
+            let qend = p + 2 + seg_len
+            if q_style == 0 {
+                while qp < qend {
+                    q_exps.push((data[qp] >> 3).to_u64())
+                    q_mants.push(0)
+                    qp = qp + 1
+                }
+            } else {
+                while qp + 2 <= qend {
+                    let v = jb_u16_be(data, qp)
+                    q_exps.push((v >> 11) & 0x1F)
+                    q_mants.push(v & 0x07FF)
+                    qp = qp + 2
+                }
+            }
+        }
+        p = p + 2 + seg_len
+    }
+
+    // Tile-part loop: collect every SOT (0xFF90) -> SOD (0xFF93) payload.
+    while p + 12 <= data.len() {
+        if data[p] != 0xFF { break }
+        let m = data[p + 1]
+        if m == 0xD9 { break } // EOC
+        if m != 0x90 { break }
+        let lsot = jb_u16_be(data, p + 2)
+        if lsot < 10 || p + 2 + lsot > data.len() { break }
+        let isot = jb_u16_be(data, p + 4)
+        let psot = jb_u32_be(data, p + 6).to_u64()
+        let tpsot = data[p + 10].to_u64()
+        let next_tile_pos = if psot == 0 { data.len() } else { p + psot }
+        if next_tile_pos > data.len() { next_tile_pos = data.len() }
+        let tp = p + 2 + lsot
+        let sod_start: u64 = 0
+        while tp + 2 <= next_tile_pos {
+            if data[tp] != 0xFF { break }
+            let tm = data[tp + 1]
+            if tm == 0x93 {
+                sod_start = tp + 2
+                break
+            }
+            if tp + 4 > next_tile_pos { break }
+            let sl = jb_u16_be(data, tp + 2)
+            if sl < 2 || tp + 2 + sl > next_tile_pos { break }
+            tp = tp + 2 + sl
+        }
+        if sod_start > 0 && sod_start <= next_tile_pos {
+            let sod_end = next_tile_pos
+            if psot == 0 {
+                let scan = sod_start
+                while scan + 1 < data.len() {
+                    if data[scan] == 0xFF && data[scan + 1] == 0xD9 { sod_end = scan; break }
+                    scan = scan + 1
+                }
+            }
+            tiles.push(JpxTilePart {
+                tile_index: isot,
+                part_index: tpsot,
+                data_start: sod_start,
+                data_end: sod_end,
+            })
+        }
+        if psot == 0 || next_tile_pos <= p { break }
+        p = next_tile_pos
+    }
+
+    if width == 0 || height == 0 { return Option.None }
+    if tile_w == 0 { tile_w = width }
+    if tile_h == 0 { tile_h = height }
+    Option.Some(JpxMainHeader {
+        width: width,
+        height: height,
+        x_osiz: x_osiz,
+        y_osiz: y_osiz,
+        tile_w: tile_w,
+        tile_h: tile_h,
+        xt_osiz: xt_osiz,
+        yt_osiz: yt_osiz,
+        components: if components > 0 { components } else { 1 },
+        bpc: bpc,
+        signed_samples: signed_samples,
+        prog_order: prog_order,
+        num_layers: if num_layers > 0 { num_layers } else { 1 },
+        mct: mct,
+        decomp_levels: decomp_levels,
+        cb_w: cb_w,
+        cb_h: cb_h,
+        cb_style: cb_style,
+        reversible: reversible,
+        q_style: q_style,
+        guard_bits: guard_bits,
+        q_exps: q_exps,
+        q_mants: q_mants,
+        tiles: tiles,
+    })
+}
+
+// ============================================================
+// ISO/IEC 15444-1 §B.10.1 Bit-Stuffed Tier-2 Packet Bitreader
+// ============================================================
+
+pub struct JpxPktReader {
+    pub data: Vec<u8>,
+    pub pos: u64,
+    pub cur: u8,
+    pub bits_left: u64,
+    pub stuffed: bool, // true after consuming a 0xFF byte (next byte has only 7 payload bits)
+}
+
+pub fn jpx_pkt_new(data: [u8]) -> JpxPktReader {
+    JpxPktReader { data: data.to_vec(), pos: 0, cur: 0, bits_left: 0, stuffed: false }
+}
+
+pub fn jpx_pkt_read_bit(mut pr: JpxPktReader) -> u64 {
+    if pr.bits_left == 0 {
+        if pr.pos >= pr.data.len() { return 0 }
+        pr.cur = pr.data[pr.pos]
+        pr.pos = pr.pos + 1
+        pr.bits_left = if pr.stuffed { 7 } else { 8 }
+        pr.stuffed = pr.cur == 0xFF
+    }
+    pr.bits_left = pr.bits_left - 1
+    ((pr.cur >> pr.bits_left.to_u8()) & 1).to_u64()
+}
+
+pub fn jpx_pkt_read_bits(mut pr: JpxPktReader, n: u64) -> u64 {
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        v = (v << 1) | jpx_pkt_read_bit(mut pr)
+        i = i + 1
+    }
+    v
+}
+
+// Align to next byte boundary per §B.10.1 (if the last byte read was 0xFF, consume its stuffing byte).
+pub fn jpx_pkt_align_byte(mut pr: JpxPktReader) {
+    pr.bits_left = 0
+    if pr.stuffed && pr.pos < pr.data.len() {
+        pr.pos = pr.pos + 1
+    }
+    pr.stuffed = false
+}
+
+// ISO/IEC 15444-1 Table B.4: coding pass count VLC.
+pub fn jpx_decode_num_passes(mut pr: JpxPktReader) -> u64 {
+    if jpx_pkt_read_bit(mut pr) == 0 { return 1 }
+    if jpx_pkt_read_bit(mut pr) == 0 { return 2 }
+    let b2 = jpx_pkt_read_bits(mut pr, 2)
+    if b2 != 3 { return 3 + b2 }
+    let b5 = jpx_pkt_read_bits(mut pr, 5)
+    if b5 != 31 { return 6 + b5 }
+    37 + jpx_pkt_read_bits(mut pr, 7)
+}
+
+fn jpx_floor_log2(v: u64) -> u64 {
+    let r: u64 = 0
+    let x = v
+    while x > 1 {
+        x = x >> 1
+        r = r + 1
+    }
+    r
+}
+
+// ISO/IEC 15444-1 §B.10.7.2: update Lblock and decode compressed segment byte length.
+pub fn jpx_decode_lblock_len(mut pr: JpxPktReader, mut lblock: u64, num_passes: u64) -> u64 {
+    while jpx_pkt_read_bit(mut pr) == 1 {
+        lblock = lblock + 1
+    }
+    let bits = lblock + jpx_floor_log2(if num_passes > 0 { num_passes } else { 1 })
+    jpx_pkt_read_bits(mut pr, bits)
+}

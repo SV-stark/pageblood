@@ -1129,6 +1129,62 @@ test "structured export: markdown, html, and json" {
     assert j.contains("\"pages\":1") && j.contains("\"encrypted\":false") && j.contains("\"page_data\":[") && j.contains("Title")
 }
 
+test "jpx_t2: multi-tile header, packet bit-stuffing, pass VLC, and Lblock" {
+    // Verify Table B.4 coding pass count VLC
+    let p1 = jpx_pkt_new([0x00]) // 0 -> 1 pass
+    assert jpx_decode_num_passes(mut p1) == 1
+    let p2 = jpx_pkt_new([0x80]) // 10 -> 2 passes
+    assert jpx_decode_num_passes(mut p2) == 2
+    let p4 = jpx_pkt_new([0xD0]) // 1101 -> 4 passes
+    assert jpx_decode_num_passes(mut p4) == 4
+    let p6 = jpx_pkt_new([0xF0, 0x00]) // 1111 00000 -> 6 passes
+    assert jpx_decode_num_passes(mut p6) == 6
+
+    // Verify §B.10.1 0xFF bit-stuffing (byte after 0xFF carries only 7 payload bits)
+    let ps = jpx_pkt_new([0xFF, 0x55]) // 0xFF (8 ones), then 7 bits of 0x55 = 1010101
+    assert jpx_pkt_read_bits(mut ps, 8) == 0xFF
+    assert jpx_pkt_read_bits(mut ps, 7) == 0x55
+
+    // Verify §B.10.7.2 Lblock length: 0 (no inc) + 3 bits (lblock=3, passes=1) = 5
+    let pl = jpx_pkt_new([0x50]) // 0 101 0000
+    let lb: u64 = 3
+    assert jpx_decode_lblock_len(mut pl, mut lb, 1) == 5 && lb == 3
+
+    // Verify multi-tile SIZ + COD + QCD + 2 SOT/SOD tile-parts
+    let cs: Vec<u8> = [
+        0xFF, 0x4F, // SOC
+        0xFF, 0x51, 0x00, 0x29, 0x00, 0x00, // SIZ len=41, Rsiz=0
+        0x00, 0x00, 0x02, 0x00, // Xsiz=512
+        0x00, 0x00, 0x01, 0x00, // Ysiz=256
+        0x00, 0x00, 0x00, 0x00, // XOsiz=0
+        0x00, 0x00, 0x00, 0x00, // YOsiz=0
+        0x00, 0x00, 0x01, 0x00, // XTsiz=256
+        0x00, 0x00, 0x01, 0x00, // YTsiz=256
+        0x00, 0x00, 0x00, 0x00, // XTOsiz=0
+        0x00, 0x00, 0x00, 0x00, // YTOsiz=0
+        0x00, 0x01, 0x07, 0x01, 0x01, // Csiz=1, 8-bit unsigned
+        0xFF, 0x52, 0x00, 0x0C, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x03, 0x03, 0x00, 0x00, // COD: RLCP, 2 layers, 3 DWT, 32x32, 9/7
+        0xFF, 0x5C, 0x00, 0x05, 0x41, 0x40, 0x00, // QCD: scalar derived, 2 guard bits
+        0xFF, 0x90, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x01, // SOT tile=0 psot=16
+        0xFF, 0x93, 0xAA, 0xBB, // SOD + 2 bytes
+        0xFF, 0x90, 0x00, 0x0A, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x01, // SOT tile=1 psot=16
+        0xFF, 0x93, 0xCC, 0xDD, // SOD + 2 bytes
+        0xFF, 0xD9, // EOC
+    ]
+    let mh = jpx_parse_main_and_tiles(cs)
+    match mh {
+        Option.Some(h) => {
+            assert h.width == 512 && h.height == 256 && h.tile_w == 256 && h.tile_h == 256
+            assert h.prog_order == 1 && h.num_layers == 2 && h.decomp_levels == 3 && h.cb_w == 32 && !h.reversible
+            assert h.q_style == 1 && h.guard_bits == 2
+            assert h.tiles.len() == 2 && h.tiles[0].tile_index == 0 && h.tiles[1].tile_index == 1
+            let (nx, ny) = jpx_tile_grid_dims(h)
+            assert nx == 2 && ny == 1
+        },
+        Option.None => assert false,
+    }
+}
+
 test "session_compile_page caches display list" {
     let raw = std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>endobj\n4 0 obj<</Length 22>>stream\nq 1 0 0 rg 0 0 50 50 re f Q\nendstream endobj\ntrailer<</Size 5/Root 1 0 R>>\nstartxref\n0\n%%EOF\n")
     let sess = open_session(move raw, 1024 * 1024)?
