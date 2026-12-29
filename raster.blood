@@ -1124,6 +1124,7 @@ pub struct FontEntry {
     pub type1_bytes: Vec<u8>,
     pub is_cid: bool,
     pub cid_to_gid: Vec<u8>,
+    pub enc_cid_map: Map<u64, u64>,
     pub tounicode: Option<ToUnicodeMap>,
     pub first_char: u64,
     pub widths: Vec<f64>,
@@ -1315,6 +1316,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                         let t1_b: Vec<u8> = []
                                         let is_cid = false
                                         let cid_map: Vec<u8> = []
+                                        let enc_cid_map: Map<u64, u64> = Map.new<u64, u64>()
                                         let tounicode_opt: Option<ToUnicodeMap> = Option.None
                                         match fobj {
                                             PdfObj.Dict(fdef) => {
@@ -1343,6 +1345,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                                                 if cmap_is_one_byte(enc_bytes) {
                                                                                     is_cid = false
                                                                                 }
+                                                                                enc_cid_map = parse_encoding_cid_map(enc_bytes)
                                                                             } catch {
                                                                                 PdfError { .. } => (),
                                                                             }
@@ -1568,6 +1571,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                             type1_bytes: t1_b,
                                             is_cid: is_cid,
                                             cid_to_gid: cid_map,
+                                            enc_cid_map: enc_cid_map,
                                             tounicode: tounicode_opt,
                                             first_char: fm_first,
                                             widths: fm_widths,
@@ -1790,6 +1794,104 @@ fn sample_image_bilinear(img: DecodedImage, fx: f64, fy: f64) -> (f64, f64, f64,
             )
         },
     }
+}
+
+fn cmap_find_bytes(bytes: [u8], needle: [u8], from: u64) -> Option<u64> {
+    if bytes.len() < needle.len() || from + needle.len() > bytes.len() { return Option.None }
+    let i = from
+    while i + needle.len() <= bytes.len() {
+        let ok = true
+        let j: u64 = 0
+        while j < needle.len() {
+            if bytes[i + j] != needle[j] { ok = false; break }
+            j = j + 1
+        }
+        if ok { return Option.Some(i) }
+        i = i + 1
+    }
+    Option.None
+}
+
+fn cmap_hex_val(b: u8) -> i64 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i64() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i64() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i64() }
+    -1
+}
+
+fn cmap_read_hex(bytes: [u8], start: u64, limit: u64) -> Option<(u64, u64)> {
+    let p = start
+    while p < limit && bytes[p] != 60u8 { p = p + 1 } // '<'
+    if p >= limit { return Option.None }
+    p = p + 1
+    let val: u64 = 0
+    let digits: u64 = 0
+    while p < limit && bytes[p] != 62u8 { // '>'
+        let hv = cmap_hex_val(bytes[p])
+        if hv >= 0 {
+            val = (val << 4) | hv.to_u64()
+            digits = digits + 1
+        }
+        p = p + 1
+    }
+    if p >= limit || digits == 0 { return Option.None }
+    Option.Some((val, p + 1))
+}
+
+fn cmap_read_uint(bytes: [u8], start: u64, limit: u64) -> Option<(u64, u64)> {
+    let p = start
+    while p < limit && (bytes[p] < 48u8 || bytes[p] > 57u8) { p = p + 1 }
+    if p >= limit { return Option.None }
+    let val: u64 = 0
+    while p < limit && bytes[p] >= 48u8 && bytes[p] <= 57u8 {
+        val = val * 10 + (bytes[p] - 48u8).to_u64()
+        p = p + 1
+    }
+    Option.Some((val, p))
+}
+
+fn parse_encoding_cid_map(bytes: [u8]) -> Map<u64, u64> {
+    let map = Map.new<u64, u64>()
+    let b_cc = std.bytes.of_str("begincidchar")
+    let e_cc = std.bytes.of_str("endcidchar")
+    let pos: u64 = 0
+    while true {
+        let s_opt = cmap_find_bytes(bytes, b_cc, pos)
+        let s = match s_opt { Option.Some(v) => v + b_cc.len(), Option.None => break }
+        let e = match cmap_find_bytes(bytes, e_cc, s) { Option.Some(v) => v, Option.None => bytes.len() }
+        let p = s
+        while p < e {
+            let (code, p1) = match cmap_read_hex(bytes, p, e) { Option.Some(t) => t, Option.None => break }
+            let (cid, p2) = match cmap_read_uint(bytes, p1, e) { Option.Some(t) => t, Option.None => break }
+            map.insert(code, cid)
+            p = p2
+        }
+        pos = e + e_cc.len()
+    }
+    let b_cr = std.bytes.of_str("begincidrange")
+    let e_cr = std.bytes.of_str("endcidrange")
+    pos = 0
+    while true {
+        let s_opt = cmap_find_bytes(bytes, b_cr, pos)
+        let s = match s_opt { Option.Some(v) => v + b_cr.len(), Option.None => break }
+        let e = match cmap_find_bytes(bytes, e_cr, s) { Option.Some(v) => v, Option.None => bytes.len() }
+        let p = s
+        while p < e {
+            let (lo, p1) = match cmap_read_hex(bytes, p, e) { Option.Some(t) => t, Option.None => break }
+            let (hi, p2) = match cmap_read_hex(bytes, p1, e) { Option.Some(t) => t, Option.None => break }
+            let (cid0, p3) = match cmap_read_uint(bytes, p2, e) { Option.Some(t) => t, Option.None => break }
+            if hi >= lo && hi - lo <= 65536 {
+                let k: u64 = 0
+                while lo + k <= hi {
+                    map.insert(lo + k, cid0 + k)
+                    k = k + 1
+                }
+            }
+            p = p3
+        }
+        pos = e + e_cr.len()
+    }
+    map
 }
 
 fn cmap_is_one_byte(bytes: [u8]) -> bool {
@@ -2152,29 +2254,39 @@ fn draw_text_bytes(
                 } else {
                     raw[i].to_u64()
                 }
-                let gid: u64 = if fentry.is_cid {
-                    if fentry.cid_to_gid.len() >= (code + 1) * 2 {
-                        (fentry.cid_to_gid[code * 2].to_u64() << 8) | fentry.cid_to_gid[code * 2 + 1].to_u64()
+                let enc_cid_opt = fentry.enc_cid_map.lookup(code)
+                let gid: u64 = match enc_cid_opt {
+                    Option.Some(cid) => {
+                        if fentry.cid_to_gid.len() >= (cid + 1) * 2 {
+                            (fentry.cid_to_gid[cid * 2].to_u64() << 8) | fentry.cid_to_gid[cid * 2 + 1].to_u64()
+                        } else {
+                            cid
+                        }
+                    },
+                    Option.None => if fentry.is_cid {
+                        if fentry.cid_to_gid.len() >= (code + 1) * 2 {
+                            (fentry.cid_to_gid[code * 2].to_u64() << 8) | fentry.cid_to_gid[code * 2 + 1].to_u64()
+                        } else {
+                            code
+                        }
                     } else {
-                        code
-                    }
-                } else {
-                    let mapped_cp = code
-                    match fentry.tounicode {
-                        Option.Some(cm) => {
-                            match cm.map.lookup(code) {
-                                Option.Some(s) => {
-                                    if s.len() > 0 {
-                                        let dec = std.text.decode_char(s, 0)
-                                        mapped_cp = dec.c.to_u64()
-                                    }
-                                },
-                                Option.None => (),
-                            }
-                        },
-                        Option.None => (),
-                    }
-                    ttf_lookup_gid(ttf, mapped_cp)
+                        let mapped_cp = code
+                        match fentry.tounicode {
+                            Option.Some(cm) => {
+                                match cm.map.lookup(code) {
+                                    Option.Some(s) => {
+                                        if s.len() > 0 {
+                                            let dec = std.text.decode_char(s, 0)
+                                            mapped_cp = dec.c.to_u64()
+                                        }
+                                    },
+                                    Option.None => (),
+                                }
+                            },
+                            Option.None => (),
+                        }
+                        ttf_lookup_gid(ttf, mapped_cp)
+                    },
                 }
                 if has_gpos && have_prev_gid && ttf.units_per_em > 0.0 {
                     let kern_fu = otf_read_gpos_pair_xadv(ttf.data, prev_gid, gid)
@@ -2187,8 +2299,12 @@ fn draw_text_bytes(
                 have_prev_gid = true
                 let (unit_segs, hmtx_adv) = glyph_cache_get_or_load(mut cache, fidx, ttf, gid)
                 let adv = hmtx_adv
-                if fentry.is_cid {
-                    match fentry.cid_widths.lookup(code) {
+                let width_code: u64 = match enc_cid_opt {
+                    Option.Some(cid) => cid,
+                    Option.None => code,
+                }
+                if fentry.is_cid || enc_cid_opt.is_some() {
+                    match fentry.cid_widths.lookup(width_code) {
                         Option.Some(cw) => { if cw > 0.0 { adv = cw / 1000.0 } },
                         Option.None => (),
                     }
