@@ -2196,7 +2196,17 @@ fn execute_xobject(
                             },
                             Option.None => "DeviceRGB",
                         }
-                        let filter = dict_get_name(dict, "Filter")
+                        let filter: Option<str> = match dict_get_name(dict, "Filter") {
+                            Option.Some(fnm) => Option.Some(fnm),
+                            Option.None => match dict_get(dict, "Filter") {
+                                Option.Some(PdfObj.Array(farr)) => {
+                                    if farr.len() == 1 {
+                                        match farr[0] { PdfObj.Name(fnm) => Option.Some(fnm.clone()), _ => Option.None }
+                                    } else { Option.None }
+                                },
+                                _ => Option.None,
+                            },
+                        }
                         let raw_slice = doc.bytes[data_start..(data_start + data_len)]
                         let img_key: u64 = match xobj_ref {
                             PdfObj.Ref(r) => r.num,
@@ -2218,7 +2228,11 @@ fn execute_xobject(
                                 if f == "CCITTFaxDecode" || f == "CCF" {
                                     let k_val: i64 = 0
                                     let black_is_1 = false
-                                    match dict_get(dict, "DecodeParms") {
+                                    let dp_obj: Option<view PdfObj> = match dict_get(dict, "DecodeParms") {
+                                        Option.Some(PdfObj.Array(darr)) => if darr.len() >= 1 { Option.Some(darr[0]) } else { Option.None },
+                                        other => other,
+                                    }
+                                    match dp_obj {
                                         Option.Some(PdfObj.Dict(dp)) => {
                                             match dict_get_int(dp, "K") { Option.Some(kv) => k_val = kv, Option.None => () }
                                             match dict_get(dp, "BlackIs1") { Option.Some(PdfObj.Bool(b)) => black_is_1 = b, _ => () }
@@ -2357,7 +2371,13 @@ fn execute_xobject(
                                                         },
                                                     }
                                                     let sm_raw = doc.bytes[sstart..(sstart + slen)]
-                                                    if sf == "JPXDecode" {
+                                                    let invert_smask = match dict_get(sdict, "Decode") {
+                                                        Option.Some(PdfObj.Array(dec_arr)) => {
+                                                            dec_arr.len() >= 2 && obj_as_f64(dec_arr[0]) > obj_as_f64(dec_arr[1])
+                                                        },
+                                                        _ => false,
+                                                    }
+                                                    let raw_sm: Option<DecodedImage> = if sf == "JPXDecode" {
                                                         decode_jpx_image(sm_raw)
                                                     } else if sf == "CCITTFaxDecode" || sf == "CCF" {
                                                         let k_val: i64 = 0
@@ -2399,6 +2419,31 @@ fn execute_xobject(
                                                         } catch {
                                                             PdfError { .. } => Option.None,
                                                         }
+                                                    }
+                                                    if invert_smask {
+                                                        match raw_sm {
+                                                            Option.Some(sm_im) => {
+                                                                let inv_data = match sm_im.data {
+                                                                    ImgData.Gray8(px) => {
+                                                                        let out: Vec<u8> = Vec.with_capacity<u8>(px.len())
+                                                                        let ii: u64 = 0
+                                                                        while ii < px.len() { out.push(255u8 - px[ii]); ii = ii + 1 }
+                                                                        ImgData.Gray8(out)
+                                                                    },
+                                                                    ImgData.Mono1Bit(bs) => {
+                                                                        let out: Vec<u8> = Vec.with_capacity<u8>(bs.len())
+                                                                        let ii: u64 = 0
+                                                                        while ii < bs.len() { out.push(255u8 - bs[ii]); ii = ii + 1 }
+                                                                        ImgData.Mono1Bit(out)
+                                                                    },
+                                                                    other => other,
+                                                                }
+                                                                Option.Some(DecodedImage { width: sm_im.width, height: sm_im.height, data: inv_data })
+                                                            },
+                                                            Option.None => Option.None,
+                                                        }
+                                                    } else {
+                                                        raw_sm
                                                     }
                                                 } else {
                                                     Option.None
