@@ -1121,6 +1121,7 @@ pub struct FontEntry {
     pub cff_cs_idx: Option<CffIndex>,
     pub cff_charset_off: Option<u64>,
     pub cff_gsubrs: Option<CffIndex>,
+    pub cff_lsubrs: Option<CffIndex>,
     pub type1_bytes: Vec<u8>,
     pub is_cid: bool,
     pub cid_to_gid: Vec<u8>,
@@ -1559,6 +1560,11 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                         } else {
                                             Option.None
                                         }
+                                        let hoisted_lsubrs: Option<CffIndex> = if cff_b.len() > 0 && cff_off > 0 {
+                                            cff_find_lsubrs_index(cff_b)
+                                        } else {
+                                            Option.None
+                                        }
                                         fonts.push(FontEntry {
                                             name: fname,
                                             base_font: bfont_name,
@@ -1568,6 +1574,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                             cff_cs_idx: hoisted_cs_idx,
                                             cff_charset_off: hoisted_charset,
                                             cff_gsubrs: hoisted_gsubrs,
+                                            cff_lsubrs: hoisted_lsubrs,
                                             type1_bytes: t1_b,
                                             is_cid: is_cid,
                                             cid_to_gid: cid_map,
@@ -2143,20 +2150,46 @@ fn draw_text_bytes(
                                     Option.None => if code >= 32 { code - 31 } else { 0 },
                                 }
                             } else {
-                                if code >= 32 { code - 31 } else { 0 }
+                                let cp = code
+                                match fentry.tounicode {
+                                    Option.Some(cm) => {
+                                        match cm.map.lookup(code) {
+                                            Option.Some(s) => {
+                                                if s.len() > 0 {
+                                                    let dec = std.text.decode_char(s, 0)
+                                                    cp = dec.c.to_u64()
+                                                }
+                                            },
+                                            Option.None => (),
+                                        }
+                                    },
+                                    Option.None => (),
+                                }
+                                let sid_opt = cff_ascii_to_sid(cp)
+                                match (cff_charset_opt, sid_opt) {
+                                    (Option.Some(cs_off), Option.Some(sid)) => {
+                                        match cff_lookup_gid_by_cid(fentry.cff_bytes, cs_off, cs_idx.count, sid) {
+                                            Option.Some(g) => g,
+                                            Option.None => 0,
+                                        }
+                                    },
+                                    _ => if code >= 32 && code - 31 < cs_idx.count { code - 31 } else { 0 },
+                                }
                             }
                             match cff_index_item(cs_idx, gid) {
                                 Option.Some((cs_s, cs_e)) => {
                                     if cs_e <= fentry.cff_bytes.len() {
-                                        let raw_segs = match fentry.cff_gsubrs {
-                                            Option.Some(gs_idx) => {
-                                                if gs_idx.count > 0 {
-                                                    decode_type2_charstring_with_subrs(fentry.cff_bytes, fentry.cff_bytes[cs_s..cs_e], Option.Some(gs_idx.clone()), Option.None, 0)
-                                                } else {
-                                                    decode_type2_charstring(fentry.cff_bytes[cs_s..cs_e])
-                                                }
+                                        let raw_segs = match (fentry.cff_gsubrs, fentry.cff_lsubrs) {
+                                            (Option.Some(gs_idx), Option.Some(ls_idx)) => {
+                                                decode_type2_charstring_with_subrs(fentry.cff_bytes, fentry.cff_bytes[cs_s..cs_e], Option.Some(gs_idx.clone()), Option.Some(ls_idx.clone()), 0)
                                             },
-                                            Option.None => decode_type2_charstring(fentry.cff_bytes[cs_s..cs_e]),
+                                            (Option.Some(gs_idx), Option.None) => {
+                                                decode_type2_charstring_with_subrs(fentry.cff_bytes, fentry.cff_bytes[cs_s..cs_e], Option.Some(gs_idx.clone()), Option.None, 0)
+                                            },
+                                            (Option.None, Option.Some(ls_idx)) => {
+                                                decode_type2_charstring_with_subrs(fentry.cff_bytes, fentry.cff_bytes[cs_s..cs_e], Option.None, Option.Some(ls_idx.clone()), 0)
+                                            },
+                                            (Option.None, Option.None) => decode_type2_charstring(fentry.cff_bytes[cs_s..cs_e]),
                                         }
                                         if raw_segs.len() > 0 {
                                             let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
