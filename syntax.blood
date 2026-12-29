@@ -801,6 +801,10 @@ fn apply_single_filter(cur: [u8], f: str, dp_opt: Option<view PdfObj>, start: u6
             _ => return dec,
         }
     }
+    if f == "DCTDecode" || f == "DCT" || f == "JPXDecode" || f == "JBIG2Decode" {
+        // Image-level codecs are decoded by the image pipeline after outer stream filters (e.g. FlateDecode).
+        return cur.to_vec()
+    }
     fail PdfError { msg: "unsupported stream filter: $f", at: start }
 }
 

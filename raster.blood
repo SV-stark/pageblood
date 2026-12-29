@@ -2495,7 +2495,7 @@ fn execute_xobject(
                             Option.Some(fnm) => Option.Some(fnm),
                             Option.None => match dict_get(dict, "Filter") {
                                 Option.Some(PdfObj.Array(farr)) => {
-                                    if farr.len() == 1 {
+                                    if farr.len() >= 1 {
                                         match farr[0] { PdfObj.Name(fnm) => Option.Some(fnm.clone()), _ => Option.None }
                                     } else { Option.None }
                                 },
@@ -2575,7 +2575,10 @@ fn execute_xobject(
                                     match dec_opt {
                                         Option.None => Option.None,
                                         Option.Some(dec) => {
-                                            if cs == "Indexed" {
+                                            if dec.len() >= 2 && dec[0] == 0xFFu8 && dec[1] == 0xD8u8 {
+                                                // Chained filter (e.g. [/FlateDecode /DCTDecode]) yields JPEG bytes.
+                                                decode_jpeg(dec)
+                                            } else if cs == "Indexed" {
                                                 match cs_obj_opt {
                                                     Option.Some(cso) => {
                                                         match parse_colorspace(doc, cso.clone())? {
