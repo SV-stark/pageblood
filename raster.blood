@@ -2703,9 +2703,32 @@ fn execute_xobject(
                                     },
                                     Option.None => Option.None,
                                 }
+                                let draw_img = if is_mask {
+                                    let inv_mask = match dict_get(dict, "Decode") {
+                                        Option.Some(PdfObj.Array(da)) => {
+                                            if da.len() >= 2 { obj_as_f64(da[0]) <= obj_as_f64(da[1]) } else { true }
+                                        },
+                                        _ => true,
+                                    }
+                                    if inv_mask {
+                                        match img.data {
+                                            ImgData.Mono1Bit(bs) => {
+                                                let out: Vec<u8> = Vec.with_capacity<u8>(bs.len())
+                                                let mi: u64 = 0
+                                                while mi < bs.len() { out.push(255u8 - bs[mi]); mi = mi + 1 }
+                                                DecodedImage { width: img.width, height: img.height, data: ImgData.Mono1Bit(out) }
+                                            },
+                                            _ => img,
+                                        }
+                                    } else {
+                                        img
+                                    }
+                                } else {
+                                    img
+                                }
                                 match smask_opt {
-                                    Option.Some(sm) => draw_image_with_smask(mut pm, img, is_mask, sm, parent_gs, viewport),
-                                    Option.None => draw_image_to_pixmap(mut pm, img, is_mask, parent_gs, viewport),
+                                    Option.Some(sm) => draw_image_with_smask(mut pm, draw_img, is_mask, sm, parent_gs, viewport),
+                                    Option.None => draw_image_to_pixmap(mut pm, draw_img, is_mask, parent_gs, viewport),
                                 }
                             },
                             Option.None => (),
