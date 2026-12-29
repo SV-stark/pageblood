@@ -2768,11 +2768,19 @@ fn execute_xobject(
                                     Option.None => Option.None,
                                 }
                                 let draw_img = if is_mask {
-                                    let inv_mask = match dict_get(dict, "Decode") {
-                                        Option.Some(PdfObj.Array(da)) => {
-                                            if da.len() >= 2 { obj_as_f64(da[0]) <= obj_as_f64(da[1]) } else { true }
-                                        },
-                                        _ => true,
+                                    let is_ccitt_or_jbig2 = match dict_get_name(dict, "Filter") {
+                                        Option.Some(fnm) => fnm == "CCITTFaxDecode" || fnm == "JBIG2Decode",
+                                        Option.None => false,
+                                    }
+                                    let inv_mask = if is_ccitt_or_jbig2 {
+                                        false
+                                    } else {
+                                        match dict_get(dict, "Decode") {
+                                            Option.Some(PdfObj.Array(da)) => {
+                                                if da.len() >= 2 { obj_as_f64(da[0]) <= obj_as_f64(da[1]) } else { true }
+                                            },
+                                            _ => true,
+                                        }
                                     }
                                     if inv_mask {
                                         match img.data {
