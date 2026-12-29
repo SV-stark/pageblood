@@ -2,6 +2,32 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.19.0] - 2026-12-29
+
+### Added
+- **Multi-tile JPEG 2000 EBCOT Tier-2 + Annex D Tier-1 pipeline (`jpx_t2.blood`, `jbig2_jpx.blood`, `lib.blood`):**
+  - Full `SIZ`/`COD`/`QCD`/multi-tile `SOT`/`SOD` parser, §B.10.1 `0xFF` bit-stuffed packet reader, Table B.4 pass-count VLC, §B.10.7.2 `Lblock`, and §E.1.1 dequantization step sizes (`441decb`).
+  - ISO/IEC 15444-1 §B.5 multi-level subband geometry (`LL_N`, `HL_r`, `LH_r`, `HH_r`), bit-stuffed `JpxPktTagTree`, `jpx_collect_tile_bytes`, and RLCP/LRCP packet decoder (`e530352`).
+  - Annex D 4-row stripe-scan Tier-1 (`jpx_ebcot_t1_decode` with Tables D.1–D.3 ZC, Table D.5 SC, MR, and RLC/UNI), multi-level 2D IDWT (`5-3` / `CDF 9/7`), and full multi-tile 3-component ICT/RCT assembly (`jpx_decode_multitile`), wired into `decode_jpx_image` (`7713793`).
+  - Per-subband bitplane count `M_b = G + ε_b - 1`, dynamic range `R_b = bpc + gain_b`, and midpoint reconstruction bias (`8af91cd`).
+- **Explicit `/Mask <ref>` ImageMask support (`raster.blood`):** Wired ISO 32000-1 §8.9.6.3 explicit `/Mask` ref/stream dispatch with `Mono1Bit` polarity flip (`f2ad134`).
+- **Unit tests (`lib.blood`):** Expanded suite to **`92`** tests (`+3 jpx_t2` tests).
+
+### Fixed
+- **Non-mask 1-bpc `DeviceGray` polarity (`decode_img.blood`):** Unpack non-mask 1-bpc images (incl. `/SMask`) to `Gray8` (`0 → 0`, `1 → 255`) instead of inverted `Mono1Bit` (`test_3087.pdf`: **`MAE 124.02 → 1.55 / 255`**, `96.20%` match) (`9e86835`).
+- **`CropBox ∩ MediaBox` page bounds (`raster.blood`):** Intersect `/CropBox` with `/MediaBox` per ISO 32000-1 §14.11.2 (`test_4466.pdf`: `638×884 → 596×842` exact match) (`9e86835`).
+- **CMYK/YCCK JPEG decoding (`decode_img.blood`):** Added `DRI`/`RST0..RST7` restart-segment splitting with `dc_pred` reset, fixed 4-component loop bound (`ci < 4`), and fixed Adobe `APP14` `tr=2` YCCK polarity (`test_3058.pdf`: **`MAE 107.75 → 7.41 / 255`**) (`98c0dfd`) and `tr=0` CMYK polarity (`test_4466.pdf`: **`MAE 63.38 → 36.42 / 255`**) (`cdcfbea`).
+- **JBIG2 generic region `gflags` offset (`jbig2_jpx.blood`):** Read `gflags` at `off + 17` instead of `off + 16` (`comb_op`) and start MMR data at `off + 18` per ISO/IEC 14492 §7.4.6 (`test_4790.pdf`: **`MAE 136.24 → 3.17 / 255`**, `96.49%` match) (`cdcfbea`).
+- **1-element `/Filter` & `/DecodeParms` array unwrapping & `/SMask /Decode` inversion (`raster.blood`):** Fixes `test_4224.pdf` (**`MAE 29.87 / 225.15 → 11.34 / 255`**, `85.91%` match) and `test2093.pdf` (**`MAE 86.75 → 26.57 / 255`**) (`af26d53`).
+- **ICC `XYZ D50 → sRGB` transform (`colorspace.blood`):** Converted `rXYZ/gXYZ/bXYZ` linear CIE XYZ D50 output through the Bradford-adapted D50 → linear sRGB matrix and re-encoded with `cs_linear_to_srgb` (`test_3863.pdf`: **`158.12 → 90.90 → 14.79`**, `test_3789.pdf`: `48.35 → 25.61`, `test_4147.pdf`: `44.18 → 28.84`, `test_4034.pdf`: `33.98 → 16.40`, `test_4263.pdf`: `31.75 → 18.00`) (`81f08c9`).
+- **Tiling pattern transparent overlay & cell cap (`mesh_shading.blood`, `raster.blood`):** Skip untouched white pixels in `render_tiling_pattern_fill` and raise pattern cell cap from `256` to `1024` (`cw * ch <= 524_288`) (`bug1945.pdf`: **`MAE 79.30 → 43.10 / 255`**) (`025094d`).
+
+### Verified (Blood `0.0.26`)
+- `blood check`: **`ok: check`**
+- `blood test -k jpx_t2`: **`3 / 3 PASS`**
+- **MuPDF visual fidelity (72 DPI, 196/199 compared, 0 `pageblood` errors/timeouts):** Mean MAE **`11.32 → 6.49 / 255` (-42.7%)**, Median MAE **`3.47 → 3.24 / 255`**, Median match **`92.94% → 94.42%`**, `HIGH (MAE > 15)` **`37 → 22` (-40.5%)**.
+- **Offline corpora (`1,838` PDFs, `0` crashes):** MuPDF **`199 / 199 PASS (100.0%)`**, PDF.js **`1,114 / 1,134 PASS (98.2%)`** solo (`73.6 ms` median), `zpdf` adversarial **`121–122 PASS / 383 PDF_ERROR`**.
+
 ## [0.18.0] - 2026-12-29
 
 ### Added

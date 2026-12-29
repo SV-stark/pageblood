@@ -71,7 +71,7 @@ Package {
     deps: [
         Dep {
             name: "pageblood"
-            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.18.0" }
+            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.19.0" }
         }
     ]
 }
@@ -240,7 +240,7 @@ blood check
 blood test --show-output
 ```
 
-The test suite (**`89` tests**, on Blood `0.0.26`) covers stream filters (incl. `BrotliDecode`), XRef repair, color spaces, ICC `curv`/`XYZ`/`mft1`/`mft2`, `color` contrast/sRGB curves, `xml` XMP metadata scanning, `regex` text search, pure-Blood LCS line diff, standard encodings, all 16 blend modes & knockout compositing, MD5/SHA/AES/RC4 cryptography & V5 permissions, CFF/Type 1 subroutines, TrueType `fpgm`/`prep`/`FDEF`/`CALL`/`SHPIX`/`DELTAP`, OpenType `GSUB` Types 1–4 & `GPOS` Types 1/2/4/6, JPX/MQ/IDWT primitives, vector stroke glyphs, dashed strokes, bbox-scoped polygon clipping, `/PatternType 1` tiling, `/SMask` compositing, RTL/Indic script detection, text spans/chars/JSON/search/hit-testing, structured Markdown/HTML/JSON export, page extract/reorder/split/merge, RGBA8 tile caching, and end-to-end digital and scanned PDF rendering.
+The test suite (**`92` tests**, on Blood `0.0.26`) covers stream filters (incl. `BrotliDecode`), XRef repair, color spaces, ICC `curv`/`XYZ`/`mft1`/`mft2`, `color` contrast/sRGB curves, `xml` XMP metadata scanning, `regex` text search, pure-Blood LCS line diff, standard encodings, all 16 blend modes & knockout compositing, MD5/SHA/AES/RC4 cryptography & V5 permissions, CFF/Type 1 subroutines, TrueType `fpgm`/`prep`/`FDEF`/`CALL`/`SHPIX`/`DELTAP`, OpenType `GSUB` Types 1–4 & `GPOS` Types 1/2/4/6, JPX/MQ/IDWT & multi-tile EBCOT Tier-2/Tier-1 primitives, vector stroke glyphs, dashed strokes, bbox-scoped polygon clipping, `/PatternType 1` tiling, `/SMask` & explicit `/Mask` compositing, RTL/Indic script detection, text spans/chars/JSON/search/hit-testing, structured Markdown/HTML/JSON export, page extract/reorder/split/merge, RGBA8 tile caching, and end-to-end digital and scanned PDF rendering.
 
 ---
 
