@@ -1297,6 +1297,24 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                                     Option.Some(st) => {
                                                         if st == "Type0" {
                                                             is_cid = true
+                                                            match dict_get(fdef, "Encoding") {
+                                                                Option.Some(enc_obj) => {
+                                                                    match resolve(doc, enc_obj.clone())? {
+                                                                        PdfObj.Stream { .. } => {
+                                                                            try {
+                                                                                let enc_bytes = get_stream_bytes(doc, enc_obj.clone())?
+                                                                                if cmap_is_one_byte(enc_bytes) {
+                                                                                    is_cid = false
+                                                                                }
+                                                                            } catch {
+                                                                                PdfError { .. } => (),
+                                                                            }
+                                                                        },
+                                                                        _ => (),
+                                                                    }
+                                                                },
+                                                                Option.None => (),
+                                                            }
                                                             match dict_get(fdef, "DescendantFonts") {
                                                                 Option.Some(dfo) => {
                                                                     match resolve(doc, dfo.clone())? {
@@ -1735,6 +1753,33 @@ fn sample_image_bilinear(img: DecodedImage, fx: f64, fy: f64) -> (f64, f64, f64,
             )
         },
     }
+}
+
+fn cmap_is_one_byte(bytes: [u8]) -> bool {
+    // Check for `begincodespacerange` followed by a 1-byte `<XX> <YY>` range (2 hex digits each).
+    let needle = std.bytes.of_str("begincodespacerange")
+    if bytes.len() < needle.len() + 6 { return false }
+    let i: u64 = 0
+    while i + needle.len() <= bytes.len() {
+        let ok = true
+        let j: u64 = 0
+        while j < needle.len() {
+            if bytes[i + j] != needle[j] { ok = false; break }
+            j = j + 1
+        }
+        if ok {
+            let p = i + needle.len()
+            while p < bytes.len() && bytes[p] != 60u8 { p = p + 1 } // '<'
+            if p >= bytes.len() { return false }
+            let start = p + 1
+            let q = start
+            while q < bytes.len() && bytes[q] != 62u8 { q = q + 1 } // '>'
+            if q > start && q - start == 2 { return true }
+            return false
+        }
+        i = i + 1
+    }
+    false
 }
 
 fn draw_image_with_smask(
@@ -2743,6 +2788,10 @@ fn execute_content_stream(
     let active_pat_info: Option<TilingPatternInfo> = Option.None
     let active_stroke_pat_cell: Option<Pixmap> = Option.None
     let active_stroke_pat_info: Option<TilingPatternInfo> = Option.None
+    let pat_stack_cell: Vec<Option<Pixmap>> = []
+    let pat_stack_info: Vec<Option<TilingPatternInfo>> = []
+    let spat_stack_cell: Vec<Option<Pixmap>> = []
+    let spat_stack_info: Vec<Option<TilingPatternInfo>> = []
     let cur_x: f64 = 0.0
     let cur_y: f64 = 0.0
     let start_x: f64 = 0.0
@@ -2757,9 +2806,19 @@ fn execute_content_stream(
         let args = op.args
         if nm == "q" {
             stack.push(gs.clone())
+            pat_stack_cell.push(active_pat_cell.clone())
+            pat_stack_info.push(active_pat_info)
+            spat_stack_cell.push(active_stroke_pat_cell.clone())
+            spat_stack_info.push(active_stroke_pat_info)
         } else if nm == "Q" {
             if stack.len() > 0 {
                 gs = stack.pop() ?? init_gs
+            }
+            if pat_stack_cell.len() > 0 {
+                active_pat_cell = pat_stack_cell.pop() ?? Option.None
+                active_pat_info = pat_stack_info.pop() ?? Option.None
+                active_stroke_pat_cell = spat_stack_cell.pop() ?? Option.None
+                active_stroke_pat_info = spat_stack_info.pop() ?? Option.None
             }
             if active_clip_mask.is_some() && stack.len() < active_clip_depth {
                 match (active_clip_mask, active_clip_saved) {
@@ -2831,10 +2890,14 @@ fn execute_content_stream(
         } else if nm == "rg" {
             if args.len() >= 3 {
                 gs.fill = Color { r: obj_as_f64(args[0]), g: obj_as_f64(args[1]), b: obj_as_f64(args[2]) }
+                active_pat_cell = Option.None
+                active_pat_info = Option.None
             }
         } else if nm == "RG" {
             if args.len() >= 3 {
                 gs.stroke = Color { r: obj_as_f64(args[0]), g: obj_as_f64(args[1]), b: obj_as_f64(args[2]) }
+                active_stroke_pat_cell = Option.None
+                active_stroke_pat_info = Option.None
             }
         } else if nm == "g" {
             if args.len() >= 1 {
