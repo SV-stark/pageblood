@@ -2995,10 +2995,14 @@ fn execute_content_stream(
     let active_clip_oy: u64 = 0
     let active_pat_cell: Option<Pixmap> = Option.None
     let active_pat_info: Option<TilingPatternInfo> = Option.None
+    let active_pat_sh: Option<PdfObj> = Option.None
+    let active_pat_sh_mat: Mat = mat_identity()
     let active_stroke_pat_cell: Option<Pixmap> = Option.None
     let active_stroke_pat_info: Option<TilingPatternInfo> = Option.None
     let pat_stack_cell: Vec<Option<Pixmap>> = []
     let pat_stack_info: Vec<Option<TilingPatternInfo>> = []
+    let pat_stack_sh: Vec<Option<PdfObj>> = []
+    let pat_stack_sh_mat: Vec<Mat> = []
     let spat_stack_cell: Vec<Option<Pixmap>> = []
     let spat_stack_info: Vec<Option<TilingPatternInfo>> = []
     let cur_x: f64 = 0.0
@@ -3017,6 +3021,8 @@ fn execute_content_stream(
             stack.push(gs.clone())
             pat_stack_cell.push(active_pat_cell.clone())
             pat_stack_info.push(active_pat_info)
+            pat_stack_sh.push(active_pat_sh.clone())
+            pat_stack_sh_mat.push(active_pat_sh_mat)
             spat_stack_cell.push(active_stroke_pat_cell.clone())
             spat_stack_info.push(active_stroke_pat_info)
         } else if nm == "Q" {
@@ -3026,6 +3032,8 @@ fn execute_content_stream(
             if pat_stack_cell.len() > 0 {
                 active_pat_cell = pat_stack_cell.pop() ?? Option.None
                 active_pat_info = pat_stack_info.pop() ?? Option.None
+                active_pat_sh = pat_stack_sh.pop() ?? Option.None
+                active_pat_sh_mat = pat_stack_sh_mat.pop() ?? mat_identity()
                 active_stroke_pat_cell = spat_stack_cell.pop() ?? Option.None
                 active_stroke_pat_info = spat_stack_info.pop() ?? Option.None
             }
@@ -3101,6 +3109,7 @@ fn execute_content_stream(
                 gs.fill = Color { r: obj_as_f64(args[0]), g: obj_as_f64(args[1]), b: obj_as_f64(args[2]) }
                 active_pat_cell = Option.None
                 active_pat_info = Option.None
+                active_pat_sh = Option.None
             }
         } else if nm == "RG" {
             if args.len() >= 3 {
@@ -3114,6 +3123,7 @@ fn execute_content_stream(
                 gs.fill = Color { r: v, g: v, b: v }
                 active_pat_cell = Option.None
                 active_pat_info = Option.None
+                active_pat_sh = Option.None
             }
         } else if nm == "G" {
             if args.len() >= 1 {
@@ -3127,6 +3137,7 @@ fn execute_content_stream(
                 gs.fill = cmyk_to_rgb(obj_as_f64(args[0]), obj_as_f64(args[1]), obj_as_f64(args[2]), obj_as_f64(args[3]))
                 active_pat_cell = Option.None
                 active_pat_info = Option.None
+                active_pat_sh = Option.None
             }
         } else if nm == "K" {
             if args.len() >= 4 {
@@ -3147,11 +3158,37 @@ fn execute_content_stream(
                 Option.Some(pnm) => {
                     active_pat_cell = Option.None
                     active_pat_info = Option.None
+                    active_pat_sh = Option.None
                     if depth < 4 {
                         match find_xobj(patterns, pnm) {
                             Option.Some(pref) => {
                                 let pres = try { resolve(doc, pref.clone())? } catch { PdfError { .. } => PdfObj.Null }
                                 match pres {
+                                    PdfObj.Dict(pdict) => {
+                                        if dict_get_int(pdict, "PatternType") == Option.Some(2) {
+                                            active_pat_sh = match dict_get(pdict, "Shading") {
+                                                Option.Some(so) => Option.Some(so.to_owned()),
+                                                Option.None => Option.None,
+                                            }
+                                            active_pat_sh_mat = match dict_get(pdict, "Matrix") {
+                                                Option.Some(PdfObj.Array(arr)) => {
+                                                    if arr.len() >= 6 {
+                                                        Mat {
+                                                            a: obj_as_f64(arr[0]),
+                                                            b: obj_as_f64(arr[1]),
+                                                            c: obj_as_f64(arr[2]),
+                                                            d: obj_as_f64(arr[3]),
+                                                            e: obj_as_f64(arr[4]),
+                                                            f: obj_as_f64(arr[5]),
+                                                        }
+                                                    } else {
+                                                        mat_identity()
+                                                    }
+                                                },
+                                                _ => mat_identity(),
+                                            }
+                                        }
+                                    },
                                     PdfObj.Stream { dict: pdict, data_start: _, data_len: _ } => {
                                         match parse_tiling_pattern_info(pdict) {
                                             Option.Some(pinfo) => {
@@ -3351,7 +3388,22 @@ fn execute_content_stream(
             pending_clip = true
             pending_clip_eo = (nm == "W*")
         } else if nm == "f" || nm == "F" {
-            if active_pat_cell.is_some() && active_pat_info.is_some() {
+            if active_pat_sh.is_some() {
+                let fbb: Option<ClipRect> = if is_simple_rect {
+                    Option.Some(ClipRect { x0: rect_x0, y0: rect_y0, x1: rect_x1, y1: rect_y1 })
+                } else {
+                    path_bbox(path)
+                }
+                match (active_pat_sh.clone(), fbb) {
+                    (Option.Some(sh_obj), Option.Some(bb)) => {
+                        let sh_gs = gs.clone()
+                        sh_gs.ctm = active_pat_sh_mat
+                        sh_gs.clip = clip_intersect(gs.clip, bb)
+                        let _ = try { render_shading(doc, mut pm, sh_obj, sh_gs, viewport)?; () } catch { PdfError { .. } => () }
+                    },
+                    _ => (),
+                }
+            } else if active_pat_cell.is_some() && active_pat_info.is_some() {
                 let fbb: Option<ClipRect> = if is_simple_rect {
                     Option.Some(ClipRect { x0: rect_x0, y0: rect_y0, x1: rect_x1, y1: rect_y1 })
                 } else {
@@ -3375,7 +3427,22 @@ fn execute_content_stream(
             path.clear()
             is_simple_rect = false
         } else if nm == "f*" {
-            if active_pat_cell.is_some() && active_pat_info.is_some() {
+            if active_pat_sh.is_some() {
+                let fbb: Option<ClipRect> = if is_simple_rect {
+                    Option.Some(ClipRect { x0: rect_x0, y0: rect_y0, x1: rect_x1, y1: rect_y1 })
+                } else {
+                    path_bbox(path)
+                }
+                match (active_pat_sh.clone(), fbb) {
+                    (Option.Some(sh_obj), Option.Some(bb)) => {
+                        let sh_gs = gs.clone()
+                        sh_gs.ctm = active_pat_sh_mat
+                        sh_gs.clip = clip_intersect(gs.clip, bb)
+                        let _ = try { render_shading(doc, mut pm, sh_obj, sh_gs, viewport)?; () } catch { PdfError { .. } => () }
+                    },
+                    _ => (),
+                }
+            } else if active_pat_cell.is_some() && active_pat_info.is_some() {
                 let fbb: Option<ClipRect> = if is_simple_rect {
                     Option.Some(ClipRect { x0: rect_x0, y0: rect_y0, x1: rect_x1, y1: rect_y1 })
                 } else {
@@ -3425,7 +3492,22 @@ fn execute_content_stream(
             path.clear()
             is_simple_rect = false
         } else if nm == "B" || nm == "b" {
-            if active_pat_cell.is_some() && active_pat_info.is_some() {
+            if active_pat_sh.is_some() {
+                let fbb: Option<ClipRect> = if is_simple_rect {
+                    Option.Some(ClipRect { x0: rect_x0, y0: rect_y0, x1: rect_x1, y1: rect_y1 })
+                } else {
+                    path_bbox(path)
+                }
+                match (active_pat_sh.clone(), fbb) {
+                    (Option.Some(sh_obj), Option.Some(bb)) => {
+                        let sh_gs = gs.clone()
+                        sh_gs.ctm = active_pat_sh_mat
+                        sh_gs.clip = clip_intersect(gs.clip, bb)
+                        let _ = try { render_shading(doc, mut pm, sh_obj, sh_gs, viewport)?; () } catch { PdfError { .. } => () }
+                    },
+                    _ => (),
+                }
+            } else if active_pat_cell.is_some() && active_pat_info.is_some() {
                 let fbb: Option<ClipRect> = if is_simple_rect {
                     Option.Some(ClipRect { x0: rect_x0, y0: rect_y0, x1: rect_x1, y1: rect_y1 })
                 } else {
@@ -3461,7 +3543,22 @@ fn execute_content_stream(
             path.clear()
             is_simple_rect = false
         } else if nm == "B*" || nm == "b*" {
-            if active_pat_cell.is_some() && active_pat_info.is_some() {
+            if active_pat_sh.is_some() {
+                let fbb: Option<ClipRect> = if is_simple_rect {
+                    Option.Some(ClipRect { x0: rect_x0, y0: rect_y0, x1: rect_x1, y1: rect_y1 })
+                } else {
+                    path_bbox(path)
+                }
+                match (active_pat_sh.clone(), fbb) {
+                    (Option.Some(sh_obj), Option.Some(bb)) => {
+                        let sh_gs = gs.clone()
+                        sh_gs.ctm = active_pat_sh_mat
+                        sh_gs.clip = clip_intersect(gs.clip, bb)
+                        let _ = try { render_shading(doc, mut pm, sh_obj, sh_gs, viewport)?; () } catch { PdfError { .. } => () }
+                    },
+                    _ => (),
+                }
+            } else if active_pat_cell.is_some() && active_pat_info.is_some() {
                 let fbb: Option<ClipRect> = if is_simple_rect {
                     Option.Some(ClipRect { x0: rect_x0, y0: rect_y0, x1: rect_x1, y1: rect_y1 })
                 } else {
