@@ -745,7 +745,14 @@ pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {
             let g = 1.0 - t
             Color { r: g, g: g, b: g }
         },
-        ColorSpace.DeviceN { .. } => {
+        ColorSpace.DeviceN { n_components, alt_name } => {
+            if alt_name == "DeviceCMYK" && comps.len() >= 4 {
+                return cmyk_to_rgb(comps[0], comps[1], comps[2], comps[3])
+            }
+            if alt_name == "DeviceCMYK" && n_components == 3 && comps.len() >= 3 {
+                // Common CMK DeviceN subset (e.g., [/Cyan /Magenta /Black] /DeviceCMYK)
+                return cmyk_to_rgb(comps[0], comps[1], 0.0, comps[2])
+            }
             // Average tint fallback when alternate TintTransform function is absent
             let sum: f64 = 0.0
             let i: u64 = 0

@@ -965,6 +965,70 @@ pub fn apply_line_caps(segs: [Seg], width_px: f64, line_cap: i64) -> Vec<Seg> {
     out
 }
 
+fn save_pixmap_region(pm: Pixmap, ox: u64, oy: u64, bw: u64, bh: u64) -> Pixmap {
+    let ch = pm.channels
+    let buf: Vec<u8> = Vec.with_capacity<u8>(bw * bh * ch)
+    let sy: u64 = 0
+    while sy < bh {
+        let sx: u64 = 0
+        while sx < bw {
+            let idx = ((oy + sy) * pm.width + (ox + sx)) * ch
+            let ci: u64 = 0
+            while ci < ch {
+                buf.push(if idx + ci < pm.rgb.len() { pm.rgb[idx + ci] } else { 0u8 })
+                ci = ci + 1
+            }
+            sx = sx + 1
+        }
+        sy = sy + 1
+    }
+    Pixmap { width: bw, height: bh, channels: ch, rgb: buf }
+}
+
+fn render_shading_clipped_path(
+    doc: PdfDoc,
+    mut pm: Pixmap,
+    sh_obj: PdfObj,
+    sh_gs: GState,
+    path: [Seg],
+    is_simple_rect: bool,
+    even_odd: bool,
+    bb: ClipRect,
+    viewport: Mat,
+) {
+    let eff_clip = clip_intersect(sh_gs.clip, bb)
+    let gs2 = sh_gs
+    gs2.clip = eff_clip
+    if is_simple_rect || path.len() < 3 {
+        let _ = try { render_shading(doc, mut pm, sh_obj, gs2, viewport)?; () } catch { PdfError { .. } => () }
+        return ()
+    }
+    let ox = if eff_clip.x0 > 0.0 { eff_clip.x0.to_u64() } else { 0 }
+    let oy = if eff_clip.y0 > 0.0 { eff_clip.y0.to_u64() } else { 0 }
+    let x1 = if eff_clip.x1 < pm.width.to_f64() { eff_clip.x1.to_u64() } else { pm.width }
+    let y1 = if eff_clip.y1 < pm.height.to_f64() { eff_clip.y1.to_u64() } else { pm.height }
+    if x1 <= ox || y1 <= oy { return () }
+    let bw = x1 - ox
+    let bh = y1 - oy
+    if bw * bh > 2_000_000 {
+        let _ = try { render_shading(doc, mut pm, sh_obj, gs2, viewport)?; () } catch { PdfError { .. } => () }
+        return ()
+    }
+    let saved = save_pixmap_region(pm, ox, oy, bw, bh)
+    let shifted: Vec<Seg> = Vec.with_capacity<Seg>(path.len())
+    let oxf = ox.to_f64()
+    let oyf = oy.to_f64()
+    let si: u64 = 0
+    while si < path.len() {
+        let s = path[si]
+        shifted.push(Seg { x0: s.x0 - oxf, y0: s.y0 - oyf, x1: s.x1 - oxf, y1: s.y1 - oyf })
+        si = si + 1
+    }
+    let mask = clip_mask_from_path(shifted, bw, bh, even_odd)
+    let _ = try { render_shading(doc, mut pm, sh_obj, gs2, viewport)?; () } catch { PdfError { .. } => () }
+    apply_clip_mask_restore_at(mut pm, saved, mask, ox, oy)
+}
+
 // Apply a bbox-scoped non-rectangular ClipMask at (ox, oy) by restoring `saved` pixels outside coverage.
 pub fn apply_clip_mask_restore_at(mut pm: Pixmap, saved: Pixmap, mask: ClipMask, ox: u64, oy: u64) {
     let mh = if oy + mask.height <= pm.height { mask.height } else if pm.height > oy { pm.height - oy } else { 0 }
@@ -3398,8 +3462,7 @@ fn execute_content_stream(
                     (Option.Some(sh_obj), Option.Some(bb)) => {
                         let sh_gs = gs.clone()
                         sh_gs.ctm = active_pat_sh_mat
-                        sh_gs.clip = clip_intersect(gs.clip, bb)
-                        let _ = try { render_shading(doc, mut pm, sh_obj, sh_gs, viewport)?; () } catch { PdfError { .. } => () }
+                        render_shading_clipped_path(doc, mut pm, sh_obj, sh_gs, path, is_simple_rect, false, bb, viewport)
                     },
                     _ => (),
                 }
@@ -3437,8 +3500,7 @@ fn execute_content_stream(
                     (Option.Some(sh_obj), Option.Some(bb)) => {
                         let sh_gs = gs.clone()
                         sh_gs.ctm = active_pat_sh_mat
-                        sh_gs.clip = clip_intersect(gs.clip, bb)
-                        let _ = try { render_shading(doc, mut pm, sh_obj, sh_gs, viewport)?; () } catch { PdfError { .. } => () }
+                        render_shading_clipped_path(doc, mut pm, sh_obj, sh_gs, path, is_simple_rect, false, bb, viewport)
                     },
                     _ => (),
                 }
@@ -3502,8 +3564,7 @@ fn execute_content_stream(
                     (Option.Some(sh_obj), Option.Some(bb)) => {
                         let sh_gs = gs.clone()
                         sh_gs.ctm = active_pat_sh_mat
-                        sh_gs.clip = clip_intersect(gs.clip, bb)
-                        let _ = try { render_shading(doc, mut pm, sh_obj, sh_gs, viewport)?; () } catch { PdfError { .. } => () }
+                        render_shading_clipped_path(doc, mut pm, sh_obj, sh_gs, path, is_simple_rect, false, bb, viewport)
                     },
                     _ => (),
                 }
@@ -3553,8 +3614,7 @@ fn execute_content_stream(
                     (Option.Some(sh_obj), Option.Some(bb)) => {
                         let sh_gs = gs.clone()
                         sh_gs.ctm = active_pat_sh_mat
-                        sh_gs.clip = clip_intersect(gs.clip, bb)
-                        let _ = try { render_shading(doc, mut pm, sh_obj, sh_gs, viewport)?; () } catch { PdfError { .. } => () }
+                        render_shading_clipped_path(doc, mut pm, sh_obj, sh_gs, path, is_simple_rect, false, bb, viewport)
                     },
                     _ => (),
                 }
