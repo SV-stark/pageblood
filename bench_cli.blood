@@ -128,6 +128,7 @@ pub fn main() needs { std.sys.Host } {
     }
     let mode = "draw"
     let all_pages = false
+    let has_out = false
     let pdf_path = ""
     let pdf_path_b = ""
     let out_path = "bench_out.png"
@@ -135,7 +136,7 @@ pub fn main() needs { std.sys.Host } {
     let page_idx: u64 = 0
     let pos_count: u64 = 0
     let i: u64 = 0
-    if args[0] == "info" || args[0] == "text" || args[0] == "outline" || args[0] == "extract" || args[0] == "clean" || args[0] == "merge" {
+    if args[0] == "info" || args[0] == "text" || args[0] == "outline" || args[0] == "extract" || args[0] == "clean" || args[0] == "merge" || args[0] == "md" || args[0] == "json" || args[0] == "html" {
         mode = args[0].clone()
         i = 1
     }
@@ -143,6 +144,7 @@ pub fn main() needs { std.sys.Host } {
         let a = args[i].clone()
         if a == "-o" && i + 1 < args.len() {
             out_path = args[i + 1].clone()
+            has_out = true
             i = i + 2
         } else if a == "-r" && i + 1 < args.len() {
             dpi = try { std.num.parse_f64(args[i + 1])? } catch { std.Malformed { .. } => 144.0 }
@@ -208,6 +210,39 @@ pub fn main() needs { std.sys.Host } {
             let cleaned = writer_finish(w, doc.bytes)
             std.sys.Fs.write(out_path, cleaned)?
             std.sys.Stdio.eprintln("cleaned bytes=${cleaned.len()} -> $out_path")
+            return ()
+        }
+        if mode == "md" {
+            let s = if all_pages || page_idx == 0 { extract_doc_markdown(doc)? } else { extract_page_markdown(doc, page_idx)? }
+            if has_out {
+                std.sys.Fs.write(out_path, std.bytes.of_str(s))?
+                std.sys.Stdio.eprintln("wrote markdown bytes=${s.len()} -> $out_path")
+            } else {
+                std.sys.Stdio.write_out(s)?
+                std.sys.Stdio.write_out("\n")?
+            }
+            return ()
+        }
+        if mode == "json" {
+            let s = if all_pages || page_idx == 0 { extract_doc_json(doc)? } else { extract_page_json(doc, page_idx)? }
+            if has_out {
+                std.sys.Fs.write(out_path, std.bytes.of_str(s))?
+                std.sys.Stdio.eprintln("wrote json bytes=${s.len()} -> $out_path")
+            } else {
+                std.sys.Stdio.write_out(s)?
+                std.sys.Stdio.write_out("\n")?
+            }
+            return ()
+        }
+        if mode == "html" {
+            let s = if all_pages || page_idx == 0 { extract_doc_html(doc)? } else { extract_page_html(doc, page_idx)? }
+            if has_out {
+                std.sys.Fs.write(out_path, std.bytes.of_str(s))?
+                std.sys.Stdio.eprintln("wrote html bytes=${s.len()} -> $out_path")
+            } else {
+                std.sys.Stdio.write_out(s)?
+                std.sys.Stdio.write_out("\n")?
+            }
             return ()
         }
         load_os_fallback_fonts(mut doc)

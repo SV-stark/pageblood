@@ -2321,21 +2321,8 @@ fn execute_xobject(
                                         let new_data: Option<ImgData> = match img.data {
                                             ImgData.Rgb8(rgb) => {
                                                 if img.width * img.height <= 500_000 && rgb.len() >= img.width * img.height * 3 {
-                                                    let total = img.width * img.height * 3
                                                     let out_rgb: Vec<u8> = rgb.clone()
-                                                    let pi: u64 = 0
-                                                    while pi + 2 < total {
-                                                        let c = eval_icc_rgb_with_profile(
-                                                            icc,
-                                                            out_rgb[pi].to_f64() / 255.0,
-                                                            out_rgb[pi + 1].to_f64() / 255.0,
-                                                            out_rgb[pi + 2].to_f64() / 255.0,
-                                                        )
-                                                        out_rgb[pi] = (c.r * 255.0 + 0.5).to_u8()
-                                                        out_rgb[pi + 1] = (c.g * 255.0 + 0.5).to_u8()
-                                                        out_rgb[pi + 2] = (c.b * 255.0 + 0.5).to_u8()
-                                                        pi = pi + 3
-                                                    }
+                                                    apply_icc_rgb_inplace(icc, mut out_rgb)
                                                     Option.Some(ImgData.Rgb8(out_rgb))
                                                 } else {
                                                     Option.None
@@ -2369,8 +2356,42 @@ fn execute_xobject(
                                                             _ => "",
                                                         },
                                                     }
+                                                    let sm_raw = doc.bytes[sstart..(sstart + slen)]
                                                     if sf == "JPXDecode" {
-                                                        decode_jpx_image(doc.bytes[sstart..(sstart + slen)])
+                                                        decode_jpx_image(sm_raw)
+                                                    } else if sf == "CCITTFaxDecode" || sf == "CCF" {
+                                                        let k_val: i64 = 0
+                                                        let black_is_1 = false
+                                                        match dict_get(sdict, "DecodeParms") {
+                                                            Option.Some(PdfObj.Dict(dp)) => {
+                                                                match dict_get_int(dp, "K") { Option.Some(kv) => k_val = kv, Option.None => () }
+                                                                match dict_get(dp, "BlackIs1") { Option.Some(PdfObj.Bool(b)) => black_is_1 = b, _ => () }
+                                                            },
+                                                            _ => (),
+                                                        }
+                                                        if k_val < 0 {
+                                                            Option.Some(decode_ccitt_g4(sm_raw, sw, sh, black_is_1))
+                                                        } else if k_val > 0 {
+                                                            Option.Some(decode_ccitt_g3_2d(sm_raw, sw, sh, black_is_1))
+                                                        } else {
+                                                            Option.Some(decode_ccitt_g3_1d(sm_raw, sw, sh))
+                                                        }
+                                                    } else if sf == "DCTDecode" || sf == "DCT" {
+                                                        decode_jpeg(sm_raw)
+                                                    } else if sf == "JBIG2Decode" {
+                                                        let globals: Vec<u8> = []
+                                                        match dict_get(sdict, "DecodeParms") {
+                                                            Option.Some(PdfObj.Dict(dp)) => {
+                                                                match dict_get(dp, "JBIG2Globals") {
+                                                                    Option.Some(go) => {
+                                                                        globals = try { get_stream_bytes(doc, go.clone())? } catch { PdfError { .. } => [] }
+                                                                    },
+                                                                    Option.None => (),
+                                                                }
+                                                            },
+                                                            _ => (),
+                                                        }
+                                                        decode_jbig2_image(sm_raw, globals, sw, sh)
                                                     } else {
                                                         try {
                                                             let sdec = get_stream_bytes(doc, smo.clone())?

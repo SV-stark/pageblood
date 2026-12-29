@@ -1115,6 +1115,20 @@ test "extract_pages, reorder_pages, extract_page_range, split_pdf, and merge_pdf
     assert get_page_refs(dm3)?.len() == 3
 }
 
+test "structured export: markdown, html, and json" {
+    let raw = std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>/Contents 4 0 R>>endobj\n4 0 obj<</Length 92>>stream\nBT /F1 24 Tf 40 350 Td (Title) Tj /F1 12 Tf 0 -40 Td (Body <tag> & \"quote\") Tj ET\nendstream endobj\ntrailer<</Size 5/Root 1 0 R>>\nstartxref\n0\n%%EOF\n")
+    let doc = load_pdf(move raw)?
+
+    let md = extract_doc_markdown(doc)?
+    assert md.contains("# Title") && md.contains("Body <tag>")
+
+    let html = extract_doc_html(doc)?
+    assert html.contains("<!DOCTYPE html>") && html.contains("<h1>Title</h1>") && html.contains("&lt;tag&gt;") && html.contains("&amp;")
+
+    let j = extract_doc_json(doc)?
+    assert j.contains("\"pages\":1") && j.contains("\"encrypted\":false") && j.contains("\"page_data\":[") && j.contains("Title")
+}
+
 test "session_compile_page caches display list" {
     let raw = std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>endobj\n4 0 obj<</Length 22>>stream\nq 1 0 0 rg 0 0 50 50 re f Q\nendstream endobj\ntrailer<</Size 5/Root 1 0 R>>\nstartxref\n0\n%%EOF\n")
     let sess = open_session(move raw, 1024 * 1024)?

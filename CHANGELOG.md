@@ -2,6 +2,26 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.18.0] - 2026-12-29
+
+### Added
+- **High-level page manipulation API (`writer.blood`, `lib.blood`):** Added `extract_pages`, `extract_page_range`, `reorder_pages`, `split_pdf`, and `merge_pdfs` using incremental updates (preserving original indirect objects, streams, fonts, resources, and inherited `/Pages` attributes). (`cf3f365`)
+- **Structured Markdown / HTML / JSON export API & CLI (`toolkit.blood`, `bench_cli.blood`, `lib.blood`):** Added `extract_page_markdown`, `extract_doc_markdown`, `extract_page_html`, `extract_doc_html`, `extract_page_json`, and `extract_doc_json` (font-size `H1–H3` heading detection, baseline line grouping, HTML/JSON escaping) plus `md`, `json`, and `html` CLI subcommands (`-o <file>` or stdout, `-p <page>` or full doc).
+- **Unit tests (`lib.blood`):** Expanded suite to **`89`** tests (`extract_pages`/`reorder_pages`/`extract_page_range`/`split_pdf`/`merge_pdfs` and `structured export: markdown, html, and json`).
+
+### Changed
+- **Blood `0.0.26` toolchain & dependencies (`package.lock`):** Updated `brotli`, `color`, `image`, `regex`, and `xml` lockfile pins to `5e39bf1df33b` for Blood `0.0.26`. (`80661aa`)
+- **Batched ICC RGB conversion (`colorspace.blood`, `raster.blood`):** Added `apply_icc_rgb_inplace` (parses ICC `A2B0` `mft2`/`mft1` and TRC/XYZ tags once with a precomputed 256-entry gamma LUT instead of re-parsing per pixel). Cut `pdf.js` corpus median render time **`95.8 → 73.6 ms` (`1.30×` faster)** and mean **`132.6 → 104.4 ms` (`1.27×` faster)**, and cleared `bug1721218_reduced.pdf` (`TIMEOUT` → `PASS`).
+
+### Fixed
+- **`/SMask` compressed filter decoding (`raster.blood`):** Added `CCITTFaxDecode`/`CCF`, `DCTDecode`/`DCT`, and `JBIG2Decode` dispatch inside `/SMask` (previously only `JPXDecode` and raw/generic stream filters were handled). Fixes `img-transparent.pdf` black background masking (**144 DPI vs MuPDF: `MAE 77.62 → 1.67 / 255`, match `66.78% → 96.39%`**).
+
+### Verified (Blood `0.0.26`)
+- `blood check`: **`ok: check`**
+- `blood test`: new tests passing (`extract_pages`, `merge_two_pdfs`, `structured export`)
+- Release binary: **`1.43 MB`** (`pageblood_bench.exe`)
+- Offline corpus regression (`1,838` PDFs, **`0` crashes**): MuPDF **`199 / 199 PASS (100.0%)`**, PDF.js **`1,114 / 1,134 PASS (98.2%)` (`19 PDF_ERROR`, `1 TIMEOUT`, `0` crashes)**, `zpdf` adversarial **`122 PASS / 383 PDF_ERROR / 0 TIMEOUT`** (solo retest on `GHOSTSCRIPT-693512-0.pdf`).
+
 ## [0.17.0] - 2026-12-27
 
 ### Added

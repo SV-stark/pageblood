@@ -505,6 +505,151 @@ pub fn eval_icc_rgb_with_profile(icc: [u8], r: f64, g: f64, b: f64) -> Color {
     }
 }
 
+// Fast batch ICC RGB conversion: parses the ICC tag table once and uses a
+// 256-entry gamma LUT for the TRC+matrix path instead of re-parsing per pixel.
+pub fn apply_icc_rgb_inplace(icc: [u8], mut rgb: Vec<u8>) {
+    let total = rgb.len()
+    if total < 3 { return }
+    // Check once for mft2/mft1 CLUT in A2B0
+    let clut_kind: u8 = 0 // 0=none, 1=mft1, 2=mft2
+    let clut_off: u64 = 0
+    let grid: u64 = 0
+    if icc.len() >= 132 {
+        let tag_count = icc_u32_be(icc, 128)
+        let lim = if tag_count > 64 { 64 } else { tag_count }
+        let ti: u64 = 0
+        while ti < lim && clut_kind == 0 {
+            let off = 132 + ti * 12
+            if off + 12 > icc.len() { break }
+            if icc_u32_be(icc, off) == 0x4132_4230 {
+                let toff = icc_u32_be(icc, off + 4)
+                let tlen = icc_u32_be(icc, off + 8)
+                if tlen >= 56 && toff <= icc.len() && tlen <= icc.len() - toff {
+                    let sig = icc_u32_be(icc, toff)
+                    if sig == 0x6D66_7432 {
+                        let in_ch = icc[toff + 8].to_u64()
+                        let out_ch = icc[toff + 9].to_u64()
+                        let g = icc[toff + 10].to_u64()
+                        let in_ent = icc_u16_be(icc, toff + 48)
+                        if in_ch == 3 && out_ch == 3 && g >= 2 && g <= 33 && in_ent >= 2 && in_ent <= 4096 {
+                            let co = toff + 52 + 3 * in_ent * 2
+                            let cl = g * g * g * 3 * 2
+                            if co <= icc.len() && cl <= icc.len() - co {
+                                clut_kind = 2
+                                clut_off = co
+                                grid = g
+                            }
+                        }
+                    } else if sig == 0x6D66_7431 {
+                        let in_ch = icc[toff + 8].to_u64()
+                        let out_ch = icc[toff + 9].to_u64()
+                        let g = icc[toff + 10].to_u64()
+                        if in_ch == 3 && out_ch == 3 && g >= 2 && g <= 33 {
+                            let co = toff + 48 + 3 * 256
+                            let cl = g * g * g * 3
+                            if co <= icc.len() && cl <= icc.len() - co {
+                                clut_kind = 1
+                                clut_off = co
+                                grid = g
+                            }
+                        }
+                    }
+                }
+            }
+            ti = ti + 1
+        }
+    }
+    if clut_kind == 2 {
+        let gm1 = (grid - 1).to_f64() / 255.0
+        let inv = 255.0 / 65535.0
+        let pi: u64 = 0
+        while pi + 2 < total {
+            let ri = (rgb[pi].to_f64() * gm1 + 0.5).to_u64()
+            let gi = (rgb[pi + 1].to_f64() * gm1 + 0.5).to_u64()
+            let bi = (rgb[pi + 2].to_f64() * gm1 + 0.5).to_u64()
+            if ri >= grid { ri = grid - 1 }
+            if gi >= grid { gi = grid - 1 }
+            if bi >= grid { bi = grid - 1 }
+            let idx = clut_off + ((ri * grid + gi) * grid + bi) * 6
+            rgb[pi] = (icc_u16_be(icc, idx).to_f64() * inv + 0.5).to_u8()
+            rgb[pi + 1] = (icc_u16_be(icc, idx + 2).to_f64() * inv + 0.5).to_u8()
+            rgb[pi + 2] = (icc_u16_be(icc, idx + 4).to_f64() * inv + 0.5).to_u8()
+            pi = pi + 3
+        }
+        return
+    }
+    if clut_kind == 1 {
+        let gm1 = (grid - 1).to_f64() / 255.0
+        let pi: u64 = 0
+        while pi + 2 < total {
+            let fx = rgb[pi].to_f64() * gm1
+            let fy = rgb[pi + 1].to_f64() * gm1
+            let fz = rgb[pi + 2].to_f64() * gm1
+            let r0 = fx.to_u64(); let g0 = fy.to_u64(); let b0 = fz.to_u64()
+            if r0 >= grid { r0 = grid - 1 }
+            if g0 >= grid { g0 = grid - 1 }
+            if b0 >= grid { b0 = grid - 1 }
+            let r1 = if r0 + 1 < grid { r0 + 1 } else { r0 }
+            let g1 = if g0 + 1 < grid { g0 + 1 } else { g0 }
+            let b1 = if b0 + 1 < grid { b0 + 1 } else { b0 }
+            let tx = fx - r0.to_f64(); let ty = fy - g0.to_f64(); let tz = fz - b0.to_f64()
+            let ix = 1.0 - tx; let iy = 1.0 - ty; let iz = 1.0 - tz
+            let w000 = ix * iy * iz; let w001 = ix * iy * tz
+            let w010 = ix * ty * iz; let w011 = ix * ty * tz
+            let w100 = tx * iy * iz; let w101 = tx * iy * tz
+            let w110 = tx * ty * iz; let w111 = tx * ty * tz
+            let i000 = clut_off + ((r0 * grid + g0) * grid + b0) * 3
+            let i001 = clut_off + ((r0 * grid + g0) * grid + b1) * 3
+            let i010 = clut_off + ((r0 * grid + g1) * grid + b0) * 3
+            let i011 = clut_off + ((r0 * grid + g1) * grid + b1) * 3
+            let i100 = clut_off + ((r1 * grid + g0) * grid + b0) * 3
+            let i101 = clut_off + ((r1 * grid + g0) * grid + b1) * 3
+            let i110 = clut_off + ((r1 * grid + g1) * grid + b0) * 3
+            let i111 = clut_off + ((r1 * grid + g1) * grid + b1) * 3
+            let cr = icc[i000].to_f64()*w000 + icc[i001].to_f64()*w001 + icc[i010].to_f64()*w010 + icc[i011].to_f64()*w011 + icc[i100].to_f64()*w100 + icc[i101].to_f64()*w101 + icc[i110].to_f64()*w110 + icc[i111].to_f64()*w111
+            let cg = icc[i000+1].to_f64()*w000 + icc[i001+1].to_f64()*w001 + icc[i010+1].to_f64()*w010 + icc[i011+1].to_f64()*w011 + icc[i100+1].to_f64()*w100 + icc[i101+1].to_f64()*w101 + icc[i110+1].to_f64()*w110 + icc[i111+1].to_f64()*w111
+            let cb = icc[i000+2].to_f64()*w000 + icc[i001+2].to_f64()*w001 + icc[i010+2].to_f64()*w010 + icc[i011+2].to_f64()*w011 + icc[i100+2].to_f64()*w100 + icc[i101+2].to_f64()*w101 + icc[i110+2].to_f64()*w110 + icc[i111+2].to_f64()*w111
+            rgb[pi] = if cr < 0.0 { 0u8 } else if cr > 255.0 { 255u8 } else { (cr + 0.5).to_u8() }
+            rgb[pi + 1] = if cg < 0.0 { 0u8 } else if cg > 255.0 { 255u8 } else { (cg + 0.5).to_u8() }
+            rgb[pi + 2] = if cb < 0.0 { 0u8 } else if cb > 255.0 { 255u8 } else { (cb + 0.5).to_u8() }
+            pi = pi + 3
+        }
+        return
+    }
+    // TRC + optional XYZ matrix path with precomputed 256-entry gamma LUT
+    let gamma = parse_icc_curv_gamma(icc)
+    let lut: Vec<f64> = Vec.with_capacity<f64>(256)
+    let li: u64 = 0
+    while li < 256 {
+        lut.push(eval_icc_trc_gamma(li.to_f64() / 255.0, gamma))
+        li = li + 1
+    }
+    match parse_icc_rgb_matrix(icc) {
+        Option.Some(mat) => {
+            let pi: u64 = 0
+            while pi + 2 < total {
+                let lr = lut[rgb[pi].to_u64()]
+                let lg = lut[rgb[pi + 1].to_u64()]
+                let lb = lut[rgb[pi + 2].to_u64()]
+                let (mr, mg, mb) = eval_icc_matrix_rgb(lr, lg, lb, mat)
+                rgb[pi] = (mr * 255.0 + 0.5).to_u8()
+                rgb[pi + 1] = (mg * 255.0 + 0.5).to_u8()
+                rgb[pi + 2] = (mb * 255.0 + 0.5).to_u8()
+                pi = pi + 3
+            }
+        },
+        Option.None => {
+            let pi: u64 = 0
+            while pi + 2 < total {
+                rgb[pi] = (lut[rgb[pi].to_u64()] * 255.0 + 0.5).to_u8()
+                rgb[pi + 1] = (lut[rgb[pi + 1].to_u64()] * 255.0 + 0.5).to_u8()
+                rgb[pi + 2] = (lut[rgb[pi + 2].to_u64()] * 255.0 + 0.5).to_u8()
+                pi = pi + 3
+            }
+        },
+    }
+}
+
 pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {
     match cs {
         ColorSpace.DeviceGray => {
