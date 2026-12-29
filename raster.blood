@@ -2382,7 +2382,8 @@ fn draw_text_bytes(
                             },
                             Option.None => (),
                         }
-                        ttf_lookup_gid(ttf, mapped_cp)
+                        let g = ttf_lookup_gid(ttf, mapped_cp)
+                        if g == 0 && code > 0 && code < ttf.num_glyphs { code } else { g }
                     },
                 }
                 if has_gpos && have_prev_gid && ttf.units_per_em > 0.0 {

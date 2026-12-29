@@ -313,7 +313,7 @@ pub fn render_shading(
                 }
                 let lut_i = (t * 255.0 + 0.5).to_u64()
                 let col = lut[if lut_i > 255 { 255 } else { lut_i }]
-                blend_pixel_clipped(mut pm, px, py, col, gs.fill_alpha, gs.clip)
+                blend_pixel_bm(mut pm, px, py, col, gs.fill_alpha, gs.blend_mode, gs.clip)
                 px = px + 1
             }
             py = py + 1
@@ -364,7 +364,7 @@ pub fn render_shading(
                         }
                         let lut_i = (t * 255.0 + 0.5).to_u64()
                         let col = lut[if lut_i > 255 { 255 } else { lut_i }]
-                        blend_pixel_clipped(mut pm, px, py, col, gs.fill_alpha, gs.clip)
+                        blend_pixel_bm(mut pm, px, py, col, gs.fill_alpha, gs.blend_mode, gs.clip)
                     },
                     Option.None => (),
                 }

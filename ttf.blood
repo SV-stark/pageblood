@@ -104,7 +104,7 @@ pub fn ttf_advance_width(font: TtfFont, gid: u64) -> f64 {
 
 // Look up a Unicode codepoint in the TrueType `cmap` table (Format 4).
 pub fn ttf_lookup_gid(font: TtfFont, codepoint: u64) -> u64 {
-    if font.cmap_off == 0 || font.cmap_off + 4 > font.data.len() { return codepoint }
+    if font.cmap_off == 0 || font.cmap_off + 4 > font.data.len() { return 0 }
     let d = font.data
     let n_tables = u16_be(d, font.cmap_off + 2)
     let sub_off: u64 = 0
@@ -121,7 +121,7 @@ pub fn ttf_lookup_gid(font: TtfFont, codepoint: u64) -> u64 {
         }
         i = i + 1
     }
-    if sub_off == 0 || sub_off + 14 > d.len() { return codepoint }
+    if sub_off == 0 || sub_off + 14 > d.len() { return 0 }
     let fmt = u16_be(d, sub_off)
     if fmt == 12 {
         if sub_off + 16 > d.len() { return 0 }
