@@ -346,3 +346,325 @@ pub fn jpx_decode_lblock_len(mut pr: JpxPktReader, mut lblock: u64, num_passes: 
     let bits = lblock + jpx_floor_log2(if num_passes > 0 { num_passes } else { 1 })
     jpx_pkt_read_bits(mut pr, bits)
 }
+
+// ============================================================
+// Milestone 2: Subband Geometry, Bit-Stuffed Tag Trees, and
+// RLCP/LRCP Tier-2 Packet Header + Segment Assembler
+// ============================================================
+
+fn jpx_ceil_div_pow2(v: u64, shift: u64) -> u64 {
+    if shift == 0 { return v }
+    let d = 1u64 << shift
+    (v + d - 1) / d
+}
+
+pub struct JpxSubband {
+    pub res: u64,
+    pub kind: u8,    // 0=LL, 1=HL, 2=LH, 3=HH
+    pub x0: u64,
+    pub y0: u64,
+    pub x1: u64,
+    pub y1: u64,
+    pub cb_nx: u64,
+    pub cb_ny: u64,
+    pub q_idx: u64,
+}
+
+// Build exact ISO/IEC 15444-1 §B.5 subband rectangles for one (tile, component).
+// Order: res 0 = [LL_N]; res r (1..=N) = [HL_{N-r+1}, LH_{N-r+1}, HH_{N-r+1}].
+pub fn jpx_build_subbands(
+    tx0: u64, ty0: u64, tx1: u64, ty1: u64,
+    decomp_levels: u64,
+    cb_w: u64, cb_h: u64,
+) -> Vec<JpxSubband> {
+    let out: Vec<JpxSubband> = []
+    let eff_cbw = if cb_w > 0 { cb_w } else { 64 }
+    let eff_cbh = if cb_h > 0 { cb_h } else { 64 }
+    let q_idx: u64 = 0
+    // Resolution 0: LL_N
+    let ll_x0 = jpx_ceil_div_pow2(tx0, decomp_levels)
+    let ll_y0 = jpx_ceil_div_pow2(ty0, decomp_levels)
+    let ll_x1 = jpx_ceil_div_pow2(tx1, decomp_levels)
+    let ll_y1 = jpx_ceil_div_pow2(ty1, decomp_levels)
+    let ll_w = if ll_x1 > ll_x0 { ll_x1 - ll_x0 } else { 0 }
+    let ll_h = if ll_y1 > ll_y0 { ll_y1 - ll_y0 } else { 0 }
+    out.push(JpxSubband {
+        res: 0, kind: 0, x0: ll_x0, y0: ll_y0, x1: ll_x1, y1: ll_y1,
+        cb_nx: (ll_w + eff_cbw - 1) / eff_cbw,
+        cb_ny: (ll_h + eff_cbh - 1) / eff_cbh,
+        q_idx: q_idx,
+    })
+    q_idx = q_idx + 1
+    // Resolutions 1..=decomp_levels: HL, LH, HH at level d = decomp_levels - r + 1
+    let r: u64 = 1
+    while r <= decomp_levels {
+        let d = decomp_levels - r + 1
+        let d1 = d - 1
+        let px0 = jpx_ceil_div_pow2(tx0, d1)
+        let py0 = jpx_ceil_div_pow2(ty0, d1)
+        let px1 = jpx_ceil_div_pow2(tx1, d1)
+        let py1 = jpx_ceil_div_pow2(ty1, d1)
+        let lw = jpx_ceil_div_pow2(px1, 1) - jpx_ceil_div_pow2(px0, 1)
+        let lh = jpx_ceil_div_pow2(py1, 1) - jpx_ceil_div_pow2(py0, 1)
+        let hw = (px1 / 2) - (px0 / 2)
+        let hh = (py1 / 2) - (py0 / 2)
+        // HL
+        out.push(JpxSubband {
+            res: r, kind: 1, x0: px0 / 2, y0: jpx_ceil_div_pow2(py0, 1),
+            x1: px1 / 2, y1: jpx_ceil_div_pow2(py1, 1),
+            cb_nx: (hw + eff_cbw - 1) / eff_cbw,
+            cb_ny: (lh + eff_cbh - 1) / eff_cbh,
+            q_idx: q_idx,
+        })
+        q_idx = q_idx + 1
+        // LH
+        out.push(JpxSubband {
+            res: r, kind: 2, x0: jpx_ceil_div_pow2(px0, 1), y0: py0 / 2,
+            x1: jpx_ceil_div_pow2(px1, 1), y1: py1 / 2,
+            cb_nx: (lw + eff_cbw - 1) / eff_cbw,
+            cb_ny: (hh + eff_cbh - 1) / eff_cbh,
+            q_idx: q_idx,
+        })
+        q_idx = q_idx + 1
+        // HH
+        out.push(JpxSubband {
+            res: r, kind: 3, x0: px0 / 2, y0: py0 / 2,
+            x1: px1 / 2, y1: py1 / 2,
+            cb_nx: (hw + eff_cbw - 1) / eff_cbw,
+            cb_ny: (hh + eff_cbh - 1) / eff_cbh,
+            q_idx: q_idx,
+        })
+        q_idx = q_idx + 1
+        r = r + 1
+    }
+    out
+}
+
+pub struct JpxPktTagTree {
+    pub levels: u64,
+    pub widths: Vec<u64>,
+    pub heights: Vec<u64>,
+    pub offsets: Vec<u64>,
+    pub values: Vec<i64>,
+    pub states: Vec<i64>,
+}
+
+pub fn jpx_pkt_tt_new(w: u64, h: u64) -> JpxPktTagTree {
+    let widths: Vec<u64> = []
+    let heights: Vec<u64> = []
+    let offsets: Vec<u64> = []
+    let cw = if w > 0 { w } else { 1 }
+    let ch = if h > 0 { h } else { 1 }
+    let total: u64 = 0
+    while true {
+        widths.push(cw)
+        heights.push(ch)
+        offsets.push(total)
+        total = total + cw * ch
+        if cw == 1 && ch == 1 { break }
+        cw = (cw + 1) / 2
+        ch = (ch + 1) / 2
+    }
+    let values: Vec<i64> = Vec.with_capacity<i64>(total)
+    let states: Vec<i64> = Vec.with_capacity<i64>(total)
+    let i: u64 = 0
+    while i < total {
+        values.push(999999)
+        states.push(0)
+        i = i + 1
+    }
+    JpxPktTagTree {
+        levels: widths.len(),
+        widths: widths,
+        heights: heights,
+        offsets: offsets,
+        values: values,
+        states: states,
+    }
+}
+
+// ISO/IEC 15444-1 §B.10.2 tag tree decode using bit-stuffed JpxPktReader.
+// Returns the decoded node value if <= threshold, else threshold + 1.
+pub fn jpx_pkt_tt_decode(mut tt: JpxPktTagTree, mut pr: JpxPktReader, x: u64, y: u64, threshold: i64) -> i64 {
+    if tt.levels == 0 { return threshold + 1 }
+    let lv: i64 = tt.levels.to_i64() - 1
+    let low: i64 = 0
+    while lv >= 0 {
+        let lvu = lv.to_u64()
+        let lx = x >> lvu
+        let ly = y >> lvu
+        let lw = tt.widths[lvu]
+        let lh = tt.heights[lvu]
+        if lx >= lw || ly >= lh { return threshold + 1 }
+        let idx = tt.offsets[lvu] + ly * lw + lx
+        if tt.states[idx] < low { tt.states[idx] = low }
+        while tt.values[idx] > tt.states[idx] && tt.states[idx] < threshold {
+            if jpx_pkt_read_bit(mut pr) != 0 {
+                tt.values[idx] = tt.states[idx]
+            } else {
+                tt.states[idx] = tt.states[idx] + 1
+            }
+        }
+        low = if tt.values[idx] < tt.states[idx] { tt.values[idx] } else { tt.states[idx] }
+        lv = lv - 1
+    }
+    low
+}
+
+pub struct JpxCodeBlockState {
+    pub comp: u64,
+    pub sb_idx: u64,
+    pub cbx: u64,
+    pub cby: u64,
+    pub bw: u64,
+    pub bh: u64,
+    pub included: bool,
+    pub zero_bp: u64,
+    pub lblock: u64,
+    pub num_passes: u64,
+    pub data: Vec<u8>,
+}
+
+// Concatenate all SOT/SOD tile-part payloads belonging to `tile_index` in order.
+pub fn jpx_collect_tile_bytes(data: [u8], h: JpxMainHeader, tile_index: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < h.tiles.len() {
+        let tp = h.tiles[i]
+        if tp.tile_index == tile_index && tp.data_start < tp.data_end && tp.data_end <= data.len() {
+            out.push_bytes(data[tp.data_start..tp.data_end])
+        }
+        i = i + 1
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// Decode all Tier-2 packet headers & slice packet bodies into per-code-block buffers
+// for a single tile (supports LRCP=0 and RLCP=1 progression orders).
+pub fn jpx_decode_tile_packets(
+    h: JpxMainHeader,
+    tx0: u64, ty0: u64, tx1: u64, ty1: u64,
+    tile_bytes: [u8],
+) -> Vec<JpxCodeBlockState> {
+    let subs = jpx_build_subbands(tx0, ty0, tx1, ty1, h.decomp_levels, h.cb_w, h.cb_h)
+    let cbs: Vec<JpxCodeBlockState> = []
+    let incl_tts: Vec<JpxPktTagTree> = []
+    let zbp_tts: Vec<JpxPktTagTree> = []
+    // Per (comp, sb_idx) base offset into `cbs`
+    let sb_cb_base: Vec<u64> = []
+    let num_comp = if h.components > 0 && h.components <= 4 { h.components } else { 1 }
+    let ci: u64 = 0
+    while ci < num_comp {
+        let si: u64 = 0
+        while si < subs.len() {
+            let sb = subs[si]
+            sb_cb_base.push(cbs.len())
+            incl_tts.push(jpx_pkt_tt_new(sb.cb_nx, sb.cb_ny))
+            zbp_tts.push(jpx_pkt_tt_new(sb.cb_nx, sb.cb_ny))
+            let sw = if sb.x1 > sb.x0 { sb.x1 - sb.x0 } else { 0 }
+            let sh = if sb.y1 > sb.y0 { sb.y1 - sb.y0 } else { 0 }
+            let cy: u64 = 0
+            while cy < sb.cb_ny {
+                let cx: u64 = 0
+                while cx < sb.cb_nx {
+                    let bx0 = cx * h.cb_w
+                    let by0 = cy * h.cb_h
+                    let bw = if bx0 + h.cb_w <= sw { h.cb_w } else if sw > bx0 { sw - bx0 } else { 0 }
+                    let bh = if by0 + h.cb_h <= sh { h.cb_h } else if sh > by0 { sh - by0 } else { 0 }
+                    cbs.push(JpxCodeBlockState {
+                        comp: ci, sb_idx: si, cbx: cx, cby: cy, bw: bw, bh: bh,
+                        included: false, zero_bp: 0, lblock: 3, num_passes: 0, data: [],
+                    })
+                    cx = cx + 1
+                }
+                cy = cy + 1
+            }
+            si = si + 1
+        }
+        ci = ci + 1
+    }
+
+    let pr = jpx_pkt_new(tile_bytes)
+    let num_res = h.decomp_levels + 1
+    let max_layers = if h.num_layers > 0 && h.num_layers <= 64 { h.num_layers } else { 1 }
+    let li: u64 = 0
+    let done = false
+    // Both LRCP (0) and RLCP (1) iterate over packets of (res, comp, layer).
+    // For RLCP: outer res, middle layer, inner comp. For LRCP: outer layer, middle res, inner comp.
+    let outer_lim = if h.prog_order == 1 { num_res } else { max_layers }
+    let mid_lim = if h.prog_order == 1 { max_layers } else { num_res }
+    let oi: u64 = 0
+    while oi < outer_lim && !done {
+        let mi: u64 = 0
+        while mi < mid_lim && !done {
+            let res = if h.prog_order == 1 { oi } else { mi }
+            let layer = if h.prog_order == 1 { mi } else { oi }
+            let comp: u64 = 0
+            while comp < num_comp && !done {
+                if pr.pos >= pr.data.len() { done = true; break }
+                // Zero-length packet bit (§B.10.3)
+                let non_empty = jpx_pkt_read_bit(mut pr)
+                if non_empty != 0 {
+                    let seg_cb_idxs: Vec<u64> = []
+                    let seg_lens: Vec<u64> = []
+                    let si: u64 = 0
+                    while si < subs.len() {
+                        if subs[si].res == res {
+                            let tt_idx = comp * subs.len() + si
+                            let base = sb_cb_base[tt_idx]
+                            let sb = subs[si]
+                            let cy: u64 = 0
+                            while cy < sb.cb_ny {
+                                let cx: u64 = 0
+                                while cx < sb.cb_nx {
+                                    let cb_idx = base + cy * sb.cb_nx + cx
+                                    let incl_now = if cbs[cb_idx].included {
+                                        jpx_pkt_read_bit(mut pr) != 0
+                                    } else {
+                                        let v = jpx_pkt_tt_decode(mut incl_tts[tt_idx], mut pr, cx, cy, layer.to_i64() + 1)
+                                        v <= layer.to_i64()
+                                    }
+                                    if incl_now {
+                                        if !cbs[cb_idx].included {
+                                            let zbp = jpx_pkt_tt_decode(mut zbp_tts[tt_idx], mut pr, cx, cy, 32)
+                                            cbs[cb_idx].zero_bp = if zbp > 0 { zbp.to_u64() } else { 0 }
+                                            cbs[cb_idx].included = true
+                                        }
+                                        let np = jpx_decode_num_passes(mut pr)
+                                        let slen = jpx_decode_lblock_len(mut pr, mut cbs[cb_idx].lblock, np)
+                                        cbs[cb_idx].num_passes = cbs[cb_idx].num_passes + np
+                                        seg_cb_idxs.push(cb_idx)
+                                        seg_lens.push(slen)
+                                    }
+                                    cx = cx + 1
+                                }
+                                cy = cy + 1
+                            }
+                        }
+                        si = si + 1
+                    }
+                    jpx_pkt_align_byte(mut pr)
+                    // Copy packet body segments into each included code-block buffer.
+                    let ki: u64 = 0
+                    while ki < seg_cb_idxs.len() {
+                        let slen = seg_lens[ki]
+                        let cb_idx = seg_cb_idxs[ki]
+                        let end_pos = if pr.pos + slen <= pr.data.len() { pr.pos + slen } else { pr.data.len() }
+                        while pr.pos < end_pos {
+                            cbs[cb_idx].data.push(pr.data[pr.pos])
+                            pr.pos = pr.pos + 1
+                        }
+                        ki = ki + 1
+                    }
+                } else {
+                    jpx_pkt_align_byte(mut pr)
+                }
+                comp = comp + 1
+            }
+            mi = mi + 1
+        }
+        oi = oi + 1
+    }
+    let _ = li
+    cbs
+}
