@@ -825,11 +825,33 @@ fn is_progressive_jpeg(input: [u8]) -> bool {
     false
 }
 
+fn jpeg_header_is_cmyk(input: [u8]) -> bool {
+    let p: u64 = 2
+    while p + 1 < input.len() {
+        if input[p] != 255 { break }
+        while p < input.len() && input[p] == 255 { p = p + 1 }
+        if p >= input.len() { break }
+        let marker = input[p]
+        p = p + 1
+        if marker == 217 || marker == 218 { break } // EOI / SOS
+        if marker == 216 || marker == 1 { continue }
+        if p + 2 > input.len() { break }
+        let mlen = jpeg_u16(input, p)
+        if mlen < 2 || p + mlen > input.len() { break }
+        if (marker == 192 || marker == 193 || marker == 194) && mlen >= 8 {
+            if input[p + 7] == 4 { return true }
+            return false
+        }
+        p = p + mlen
+    }
+    false
+}
+
 pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     if input.len() < 4 || input[0] != 255 || input[1] != 216 {
         return Option.None
     }
-    // Fast path: official pure-Blood `image` crate (SOF0/SOF1/SOF2 progressive JPEG, faster than libjpeg-turbo)
+    // Fast path: official pure-Blood `image` crate (SOF0/SOF1/SOF2 progressive JPEG, faster than libjpeg-turbo).
     let fast_img: Option<image.Image> = try {
         Option.Some(image.jpeg_decode(input, image.Caps.default(), 1)?)
     } catch {
@@ -874,6 +896,8 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     let ac_huff: Vec<JpegHuff> = [empty_huff(), empty_huff(), empty_huff(), empty_huff()]
     let comps: Vec<JpegComp> = []
     let scan_start: u64 = 0
+    let has_adobe: bool = false
+    let adobe_transform: u8 = 0
 
     let p: u64 = 2
     while p + 1 < input.len() {
@@ -887,7 +911,13 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
         let mlen = jpeg_u16(input, p)
         if mlen < 2 || p + mlen > input.len() { break }
         let body = p + 2
-        if marker == 192 {
+        if marker == 238 && mlen >= 14 {
+            // APP14 Adobe marker: "Adobe" + version(2) + flags0(2) + flags1(2) + transform(1)
+            if input[body] == 65 && input[body + 1] == 100 && input[body + 2] == 111 && input[body + 3] == 98 && input[body + 4] == 101 {
+                has_adobe = true
+                adobe_transform = input[body + 11]
+            }
+        } else if marker == 192 {
             // SOF0 (Baseline DCT)
             height = jpeg_u16(input, body + 1)
             width = jpeg_u16(input, body + 3)
@@ -1043,7 +1073,7 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     // Per-component MCU pixel buffers (sized max_h*8 by max_v*8)
     let comp_bufs: Vec<Vec<i64>> = []
     let cbi: u64 = 0
-    while cbi < 3 {
+    while cbi < 4 {
         let b: Vec<i64> = Vec.with_capacity<i64>(mcu_px_w * mcu_px_h)
         let k: u64 = 0
         while k < mcu_px_w * mcu_px_h { b.push(128); k = k + 1 }
@@ -1112,6 +1142,51 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
                         rgb[idx] = g
                         rgb[idx + 1] = g
                         rgb[idx + 2] = g
+                    } else if comps.len() == 4 {
+                        let i0 = (by * comps[0].v_samp / max_v) * (comps[0].h_samp * 8) + (bx * comps[0].h_samp / max_h)
+                        let i1 = (by * comps[1].v_samp / max_v) * (comps[1].h_samp * 8) + (bx * comps[1].h_samp / max_h)
+                        let i2 = (by * comps[2].v_samp / max_v) * (comps[2].h_samp * 8) + (bx * comps[2].h_samp / max_h)
+                        let i3 = (by * comps[3].v_samp / max_v) * (comps[3].h_samp * 8) + (bx * comps[3].h_samp / max_h)
+                        let c0 = comp_bufs[0][i0].to_f64()
+                        let c1 = comp_bufs[1][i1].to_f64()
+                        let c2 = comp_bufs[2][i2].to_f64()
+                        let c3 = comp_bufs[3][i3].to_f64()
+                        let r_f: f64 = 0.0
+                        let g_f: f64 = 0.0
+                        let b_f: f64 = 0.0
+                        if has_adobe && adobe_transform == 2 {
+                            // YCCK (Adobe-inverted CMY after YCbCr->RGB, K inverted)
+                            let cb = c1 - 128.0
+                            let cr = c2 - 128.0
+                            let rc = c0 + 1.402 * cr
+                            let gc = c0 - 0.344136 * cb - 0.714136 * cr
+                            let bc = c0 + 1.772 * cb
+                            let r_c = if rc < 0.0 { 0.0 } else if rc > 255.0 { 255.0 } else { rc }
+                            let g_c = if gc < 0.0 { 0.0 } else if gc > 255.0 { 255.0 } else { gc }
+                            let b_c = if bc < 0.0 { 0.0 } else if bc > 255.0 { 255.0 } else { bc }
+                            let k_inv = c3 / 255.0
+                            r_f = (255.0 - r_c) * k_inv
+                            g_f = (255.0 - g_c) * k_inv
+                            b_f = (255.0 - b_c) * k_inv
+                        } else if has_adobe {
+                            // Adobe CMYK: stored as inverted (255-C, 255-M, 255-Y, 255-K)
+                            let k_inv = c3 / 255.0
+                            r_f = c0 * k_inv
+                            g_f = c1 * k_inv
+                            b_f = c2 * k_inv
+                        } else {
+                            // Standard uninverted CMYK
+                            let k_inv = (255.0 - c3) / 255.0
+                            r_f = (255.0 - c0) * k_inv
+                            g_f = (255.0 - c1) * k_inv
+                            b_f = (255.0 - c2) * k_inv
+                        }
+                        let ri = (r_f + 0.5).to_i64()
+                        let gi = (g_f + 0.5).to_i64()
+                        let bi = (b_f + 0.5).to_i64()
+                        rgb[idx] = (if ri < 0 { 0 } else if ri > 255 { 255 } else { ri }).to_u8()
+                        rgb[idx + 1] = (if gi < 0 { 0 } else if gi > 255 { 255 } else { gi }).to_u8()
+                        rgb[idx + 2] = (if bi < 0 { 0 } else if bi > 255 { 255 } else { bi }).to_u8()
                     } else {
                         let y_idx = (by * comps[0].v_samp / max_v) * (comps[0].h_samp * 8) + (bx * comps[0].h_samp / max_h)
                         let cb_idx = (by * comps[1].v_samp / max_v) * (comps[1].h_samp * 8) + (bx * comps[1].h_samp / max_h)
@@ -1139,8 +1214,26 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
 
 // Unpack raw/FlateDecode image bytes into DecodedImage
 pub fn decode_raw_image(raw: [u8], width: u64, height: u64, bpc: u64, colorspace: str, is_mask: bool) -> DecodedImage {
-    if is_mask || bpc == 1 {
+    if is_mask {
         return DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(raw.to_vec()) }
+    }
+    if bpc == 1 {
+        // ISO 32000-1 §8.6.5: for non-mask DeviceGray 1-bpc images (incl. /SMask),
+        // bit 0 = black (0) and bit 1 = white (255).
+        let stride = (width + 7) / 8
+        let gray = Vec.with_capacity<u8>(width * height)
+        let y: u64 = 0
+        while y < height {
+            let x: u64 = 0
+            while x < width {
+                let bi = y * stride + (x >> 3)
+                let v: u8 = if bi < raw.len() && ((raw[bi] >> (7 - (x & 7)).to_u8()) & 1) != 0 { 255u8 } else { 0u8 }
+                gray.push(v)
+                x = x + 1
+            }
+            y = y + 1
+        }
+        return DecodedImage { width: width, height: height, data: ImgData.Gray8(gray) }
     }
     if colorspace == "DeviceGray" || colorspace == "G" {
         return DecodedImage { width: width, height: height, data: ImgData.Gray8(raw.to_vec()) }

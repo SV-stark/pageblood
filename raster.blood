@@ -3348,17 +3348,29 @@ fn page_box_and_rotate(doc: PdfDoc, pd: [DictEntry]) -> (f64, f64, f64, f64, i64
     let mb_y0: f64 = 0.0
     let mb_x1: f64 = 595.28
     let mb_y1: f64 = 841.89
-    let box_obj = page_get_inherited(doc, pd, "CropBox")?
-    if box_obj.is_none() {
-        box_obj = page_get_inherited(doc, pd, "MediaBox")?
-    }
-    match box_obj {
+    match page_get_inherited(doc, pd, "MediaBox")? {
         Option.Some(PdfObj.Array(mb)) => {
             if mb.len() >= 4 {
                 mb_x0 = obj_as_f64(mb[0])
                 mb_y0 = obj_as_f64(mb[1])
                 mb_x1 = obj_as_f64(mb[2])
                 mb_y1 = obj_as_f64(mb[3])
+            }
+        },
+        _ => (),
+    }
+    // ISO 32000-1 §14.11.2: effective CropBox is the intersection of CropBox and MediaBox.
+    match page_get_inherited(doc, pd, "CropBox")? {
+        Option.Some(PdfObj.Array(cb)) => {
+            if cb.len() >= 4 {
+                let cx0 = obj_as_f64(cb[0])
+                let cy0 = obj_as_f64(cb[1])
+                let cx1 = obj_as_f64(cb[2])
+                let cy1 = obj_as_f64(cb[3])
+                if cx0 > mb_x0 { mb_x0 = cx0 }
+                if cy0 > mb_y0 { mb_y0 = cy0 }
+                if cx1 < mb_x1 { mb_x1 = cx1 }
+                if cy1 < mb_y1 { mb_y1 = cy1 }
             }
         },
         _ => (),
