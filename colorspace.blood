@@ -626,24 +626,31 @@ pub fn apply_icc_rgb_inplace(icc: [u8], mut rgb: Vec<u8>) {
     }
     match parse_icc_rgb_matrix(icc) {
         Option.Some(mat) => {
+            // Compose source rXYZ/gXYZ/bXYZ (linear RGB -> XYZ D50) with
+            // standard Bradford-adapted XYZ D50 -> linear sRGB matrix, then re-encode sRGB.
             let pi: u64 = 0
             while pi + 2 < total {
                 let lr = lut[rgb[pi].to_u64()]
                 let lg = lut[rgb[pi + 1].to_u64()]
                 let lb = lut[rgb[pi + 2].to_u64()]
-                let (mr, mg, mb) = eval_icc_matrix_rgb(lr, lg, lb, mat)
-                rgb[pi] = (mr * 255.0 + 0.5).to_u8()
-                rgb[pi + 1] = (mg * 255.0 + 0.5).to_u8()
-                rgb[pi + 2] = (mb * 255.0 + 0.5).to_u8()
+                let x = mat[0] * lr + mat[1] * lg + mat[2] * lb
+                let y = mat[3] * lr + mat[4] * lg + mat[5] * lb
+                let z = mat[6] * lr + mat[7] * lg + mat[8] * lb
+                let sr = cs_linear_to_srgb(3.1338561 * x - 1.6168667 * y - 0.4906146 * z)
+                let sg = cs_linear_to_srgb(-0.9787684 * x + 1.9161415 * y + 0.0334540 * z)
+                let sb = cs_linear_to_srgb(0.0719453 * x - 0.2289914 * y + 1.4052427 * z)
+                rgb[pi] = (sr * 255.0 + 0.5).to_u8()
+                rgb[pi + 1] = (sg * 255.0 + 0.5).to_u8()
+                rgb[pi + 2] = (sb * 255.0 + 0.5).to_u8()
                 pi = pi + 3
             }
         },
         Option.None => {
             let pi: u64 = 0
             while pi + 2 < total {
-                rgb[pi] = (lut[rgb[pi].to_u64()] * 255.0 + 0.5).to_u8()
-                rgb[pi + 1] = (lut[rgb[pi + 1].to_u64()] * 255.0 + 0.5).to_u8()
-                rgb[pi + 2] = (lut[rgb[pi + 2].to_u64()] * 255.0 + 0.5).to_u8()
+                rgb[pi] = (cs_linear_to_srgb(lut[rgb[pi].to_u64()]) * 255.0 + 0.5).to_u8()
+                rgb[pi + 1] = (cs_linear_to_srgb(lut[rgb[pi + 1].to_u64()]) * 255.0 + 0.5).to_u8()
+                rgb[pi + 2] = (cs_linear_to_srgb(lut[rgb[pi + 2].to_u64()]) * 255.0 + 0.5).to_u8()
                 pi = pi + 3
             }
         },
