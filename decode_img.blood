@@ -851,11 +851,17 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     if input.len() < 4 || input[0] != 255 || input[1] != 216 {
         return Option.None
     }
+    let is_cmyk = jpeg_header_is_cmyk(input)
     // Fast path: official pure-Blood `image` crate (SOF0/SOF1/SOF2 progressive JPEG, faster than libjpeg-turbo).
-    let fast_img: Option<image.Image> = try {
-        Option.Some(image.jpeg_decode(input, image.Caps.default(), 1)?)
-    } catch {
-        _ => Option.None,
+    // Skip for 4-component CMYK/YCCK JPEGs so we decode all 4 channels with Adobe APP14 transform & DRI/RST.
+    let fast_img: Option<image.Image> = if is_cmyk {
+        Option.None
+    } else {
+        try {
+            Option.Some(image.jpeg_decode(input, image.Caps.default(), 1)?)
+        } catch {
+            _ => Option.None,
+        }
     }
     match fast_img {
         Option.Some(im) => {
@@ -898,6 +904,7 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     let scan_start: u64 = 0
     let has_adobe: bool = false
     let adobe_transform: u8 = 0
+    let restart_interval: u64 = 0
 
     let p: u64 = 2
     while p + 1 < input.len() {
@@ -917,6 +924,9 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
                 has_adobe = true
                 adobe_transform = input[body + 11]
             }
+        } else if marker == 221 && mlen >= 4 {
+            // DRI (Define Restart Interval)
+            restart_interval = jpeg_u16(input, body)
         } else if marker == 192 {
             // SOF0 (Baseline DCT)
             height = jpeg_u16(input, body + 1)
@@ -1019,7 +1029,8 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     if width == 0 || height == 0 || comps.len() == 0 || scan_start == 0 {
         return Option.None
     }
-    // Unstuff 0xFF 0x00 in entropy-coded data
+    // Unstuff 0xFF 0x00 and split into restart segments at RST0..RST7 (0xFF 0xD0..0xD7).
+    let segs: Vec<Vec<u8>> = []
     let esc = std.bytes.Bytes.new()
     let ep = scan_start
     while ep < input.len() {
@@ -1032,6 +1043,10 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
                     ep = ep + 2
                 } else if nb == 217 {
                     break
+                } else if nb >= 208 && nb <= 215 {
+                    segs.push(std.bytes.Bytes.into_vec(move esc))
+                    esc = std.bytes.Bytes.new()
+                    ep = ep + 2
                 } else {
                     ep = ep + 2
                 }
@@ -1043,8 +1058,9 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
             ep = ep + 1
         }
     }
-    let scan_bytes = std.bytes.Bytes.into_vec(move esc)
-    let br = BitReader { data: scan_bytes, pos: 0, bit_pos: 0 }
+    segs.push(std.bytes.Bytes.into_vec(move esc))
+    let seg_idx: u64 = 0
+    let br = BitReader { data: segs[0], pos: 0, bit_pos: 0 }
 
     let max_h: u64 = 1
     let max_v: u64 = 1
@@ -1085,8 +1101,20 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     while my < mcu_h {
         let mx: u64 = 0
         while mx < mcu_w {
+            let mcu_num = my * mcu_w + mx
+            if restart_interval > 0 && mcu_num > 0 && (mcu_num % restart_interval) == 0 {
+                seg_idx = seg_idx + 1
+                if seg_idx < segs.len() {
+                    br = BitReader { data: segs[seg_idx], pos: 0, bit_pos: 0 }
+                }
+                let rci: u64 = 0
+                while rci < comps.len() {
+                    comps[rci].dc_pred = 0
+                    rci = rci + 1
+                }
+            }
             let ci: u64 = 0
-            while ci < comps.len() && ci < 3 {
+            while ci < comps.len() && ci < 4 {
                 let hs = comps[ci].h_samp
                 let vs = comps[ci].v_samp
                 let cw = hs * 8
@@ -1164,10 +1192,10 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
                             let r_c = if rc < 0.0 { 0.0 } else if rc > 255.0 { 255.0 } else { rc }
                             let g_c = if gc < 0.0 { 0.0 } else if gc > 255.0 { 255.0 } else { gc }
                             let b_c = if bc < 0.0 { 0.0 } else if bc > 255.0 { 255.0 } else { bc }
-                            let k_inv = c3 / 255.0
-                            r_f = (255.0 - r_c) * k_inv
-                            g_f = (255.0 - g_c) * k_inv
-                            b_f = (255.0 - b_c) * k_inv
+                            let k_inv = (255.0 - c3) / 255.0
+                            r_f = r_c * k_inv
+                            g_f = g_c * k_inv
+                            b_f = b_c * k_inv
                         } else if has_adobe {
                             // Adobe CMYK: stored as inverted (255-C, 255-M, 255-Y, 255-K)
                             let k_inv = c3 / 255.0
