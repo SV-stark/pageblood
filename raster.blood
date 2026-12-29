@@ -2885,9 +2885,9 @@ fn execute_content_stream(
                                                 let ph_f = pinfo.bbox_y1 - pinfo.bbox_y0
                                                 let cw_raw = if pw_f > 1.0 { pw_f.to_u64() } else if pinfo.x_step > 1.0 { pinfo.x_step.to_u64() } else { 8 }
                                                 let ch_raw = if ph_f > 1.0 { ph_f.to_u64() } else if pinfo.y_step > 1.0 { pinfo.y_step.to_u64() } else { 8 }
-                                                let cw = if cw_raw < 1 { 1 } else if cw_raw > 256 { 256 } else { cw_raw }
-                                                let ch = if ch_raw < 1 { 1 } else if ch_raw > 256 { 256 } else { ch_raw }
-                                                let pbytes: Vec<u8> = try { get_stream_bytes_cached(doc, mut cache, pref.clone())? } catch { PdfError { .. } => [] }
+                                                let cw = if cw_raw < 1 { 1 } else if cw_raw > 1024 { 1024 } else { cw_raw }
+                                                let ch = if ch_raw < 1 { 1 } else if ch_raw > 1024 { 1024 } else { ch_raw }
+                                                let pbytes: Vec<u8> = if cw * ch <= 524_288 { try { get_stream_bytes_cached(doc, mut cache, pref.clone())? } catch { PdfError { .. } => [] } } else { [] }
                                                 if pbytes.len() > 0 {
                                                     let cell_pm = pixmap_white(cw, ch)
                                                     let (pfonts, pgs, pxobjs) = load_resources_from_dict(doc, pdict)?
@@ -2947,9 +2947,9 @@ fn execute_content_stream(
                                                 let ph_f = pinfo.bbox_y1 - pinfo.bbox_y0
                                                 let cw_raw = if pw_f > 1.0 { pw_f.to_u64() } else if pinfo.x_step > 1.0 { pinfo.x_step.to_u64() } else { 8 }
                                                 let ch_raw = if ph_f > 1.0 { ph_f.to_u64() } else if pinfo.y_step > 1.0 { pinfo.y_step.to_u64() } else { 8 }
-                                                let cw = if cw_raw < 1 { 1 } else if cw_raw > 256 { 256 } else { cw_raw }
-                                                let ch = if ch_raw < 1 { 1 } else if ch_raw > 256 { 256 } else { ch_raw }
-                                                let pbytes: Vec<u8> = try { get_stream_bytes_cached(doc, mut cache, pref.clone())? } catch { PdfError { .. } => [] }
+                                                let cw = if cw_raw < 1 { 1 } else if cw_raw > 1024 { 1024 } else { cw_raw }
+                                                let ch = if ch_raw < 1 { 1 } else if ch_raw > 1024 { 1024 } else { ch_raw }
+                                                let pbytes: Vec<u8> = if cw * ch <= 524_288 { try { get_stream_bytes_cached(doc, mut cache, pref.clone())? } catch { PdfError { .. } => [] } } else { [] }
                                                 if pbytes.len() > 0 {
                                                     let cell_pm = pixmap_white(cw, ch)
                                                     let (pfonts, pgs, pxobjs) = load_resources_from_dict(doc, pdict)?

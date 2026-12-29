@@ -208,12 +208,18 @@ pub fn render_tiling_pattern_fill(
             let cx = (x % step_x) % cell.width
             let sidx = (cy * cell.width + cx) * cell.channels
             if sidx + 2 < cell.rgb.len() {
-                let col = Color {
-                    r: cell.rgb[sidx].to_f64() / 255.0,
-                    g: cell.rgb[sidx + 1].to_f64() / 255.0,
-                    b: cell.rgb[sidx + 2].to_f64() / 255.0,
+                let sr = cell.rgb[sidx]
+                let sg = cell.rgb[sidx + 1]
+                let sb = cell.rgb[sidx + 2]
+                // Skip untouched white cell background so transparent tiling overlays don't erase backdrop.
+                if sr < 255u8 || sg < 255u8 || sb < 255u8 {
+                    let col = Color {
+                        r: sr.to_f64() / 255.0,
+                        g: sg.to_f64() / 255.0,
+                        b: sb.to_f64() / 255.0,
+                    }
+                    blend_pixel_clipped(mut pm, x, y, col, alpha, clip)
                 }
-                blend_pixel_clipped(mut pm, x, y, col, alpha, clip)
             }
             x = x + 1
         }
