@@ -2228,6 +2228,7 @@ fn execute_xobject(
                                 if f == "CCITTFaxDecode" || f == "CCF" {
                                     let k_val: i64 = 0
                                     let black_is_1 = false
+                                    let byte_align = false
                                     let dp_obj: Option<view PdfObj> = match dict_get(dict, "DecodeParms") {
                                         Option.Some(PdfObj.Array(darr)) => if darr.len() >= 1 { Option.Some(darr[0]) } else { Option.None },
                                         other => other,
@@ -2236,6 +2237,7 @@ fn execute_xobject(
                                         Option.Some(PdfObj.Dict(dp)) => {
                                             match dict_get_int(dp, "K") { Option.Some(kv) => k_val = kv, Option.None => () }
                                             match dict_get(dp, "BlackIs1") { Option.Some(PdfObj.Bool(b)) => black_is_1 = b, _ => () }
+                                            match dict_get(dp, "EncodedByteAlign") { Option.Some(PdfObj.Bool(b)) => byte_align = b, _ => () }
                                         },
                                         _ => (),
                                     }
@@ -2244,7 +2246,7 @@ fn execute_xobject(
                                     } else if k_val > 0 {
                                         Option.Some(decode_ccitt_g3_2d(raw_slice, iw, ih, black_is_1))
                                     } else {
-                                        Option.Some(decode_ccitt_g3_1d(raw_slice, iw, ih))
+                                        Option.Some(decode_ccitt_g3_1d_opts(raw_slice, iw, ih, black_is_1, byte_align))
                                     }
                                 } else if f == "DCTDecode" || f == "DCT" {
                                     if is_progressive_jpeg(raw_slice) {

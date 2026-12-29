@@ -595,7 +595,13 @@ pub fn decode_ccitt_g3_2d(input: [u8], width: u64, height: u64, black_is_1: bool
     decode_ccitt_g4(input, width, height, black_is_1)
 }
 
-pub fn decode_ccitt_g3_1d(input: [u8], width: u64, height: u64) -> DecodedImage {
+pub fn decode_ccitt_g3_1d_opts(
+    input: [u8],
+    width: u64,
+    height: u64,
+    black_is_1: bool,
+    encoded_byte_align: bool,
+) -> DecodedImage {
     let stride = (width + 7) / 8
     let packed = Vec.with_capacity<u8>(stride * height)
     let i: u64 = 0
@@ -604,6 +610,10 @@ pub fn decode_ccitt_g3_1d(input: [u8], width: u64, height: u64) -> DecodedImage 
     let y: u64 = 0
     while y < height {
         if br.pos >= input.len() { break }
+        if encoded_byte_align && br.bit_pos != 0 {
+            br.pos = br.pos + 1
+            br.bit_pos = 0
+        }
         // Skip optional EOL (000000000001)
         let eol_guard: u64 = 0
         while eol_guard < 16 && br.pos < input.len() {
@@ -637,9 +647,21 @@ pub fn decode_ccitt_g3_1d(input: [u8], width: u64, height: u64) -> DecodedImage 
             x = x + rlen
             is_white = !is_white
         }
+        if encoded_byte_align && br.bit_pos != 0 {
+            br.pos = br.pos + 1
+            br.bit_pos = 0
+        }
         y = y + 1
     }
+    if black_is_1 {
+        let j: u64 = 0
+        while j < packed.len() { packed[j] = 255u8 - packed[j]; j = j + 1 }
+    }
     DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(packed) }
+}
+
+pub fn decode_ccitt_g3_1d(input: [u8], width: u64, height: u64) -> DecodedImage {
+    decode_ccitt_g3_1d_opts(input, width, height, false, false)
 }
 
 // ============================================================

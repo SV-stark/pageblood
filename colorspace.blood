@@ -770,6 +770,38 @@ fn tint_transform_linear(tint: f64, c0: Color, c1: Color) -> Color {
     }
 }
 
+// ISO 32000-1 §7.10.3 Type 2 exponential tint transform for /Separation spot colors.
+pub fn eval_separation_tint_exp(tint: f64, c0: Color, c1: Color, n: f64) -> Color {
+    let t = clamp01(tint)
+    let tn = if n <= 0.0 || (n - 1.0).abs() < 1.0e-6 {
+        t
+    } else if t <= 0.0 {
+        0.0
+    } else if t >= 1.0 {
+        1.0
+    } else {
+        std.f64.exp(n * std.f64.ln(t))
+    }
+    tint_transform_linear(tn, c0, c1)
+}
+
+// Additive subtractive-ink /DeviceN tint blend across spot colorants.
+pub fn eval_devicen_tint_colors(tints: [f64], colorants: [Color]) -> Color {
+    let r: f64 = 1.0
+    let g: f64 = 1.0
+    let b: f64 = 1.0
+    let i: u64 = 0
+    while i < tints.len() && i < colorants.len() {
+        let t = clamp01(tints[i])
+        let c = colorants[i]
+        r = r * (1.0 - t * (1.0 - clamp01(c.r)))
+        g = g * (1.0 - t * (1.0 - clamp01(c.g)))
+        b = b * (1.0 - t * (1.0 - clamp01(c.b)))
+        i = i + 1
+    }
+    Color { r: clamp01(r), g: clamp01(g), b: clamp01(b) }
+}
+
 pub fn expand_indexed_image(
     raw: [u8],
     width: u64,
