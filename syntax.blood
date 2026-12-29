@@ -1412,7 +1412,7 @@ pub fn resolve(doc: PdfDoc, obj: PdfObj) -> PdfObj fails { PdfError } {
 // (MediaBox, CropBox, Rotate, Resources).
 pub fn page_get_inherited(doc: PdfDoc, page_dict: [DictEntry], key: str) -> Option<PdfObj> fails { PdfError } {
     match dict_get(page_dict, key) {
-        Option.Some(v) => return Option.Some(v.to_owned()),
+        Option.Some(v) => return Option.Some(resolve(doc, v.to_owned())?),
         Option.None => (),
     }
     let cur_parent = dict_get_ref(page_dict, "Parent")
@@ -1426,7 +1426,7 @@ pub fn page_get_inherited(doc: PdfDoc, page_dict: [DictEntry], key: str) -> Opti
                 match p_obj {
                     PdfObj.Dict(pd) => {
                         match dict_get(pd, key) {
-                            Option.Some(v) => return Option.Some(v.to_owned()),
+                            Option.Some(v) => return Option.Some(resolve(doc, v.to_owned())?),
                             Option.None => cur_parent = dict_get_ref(pd, "Parent"),
                         }
                     },
@@ -1560,7 +1560,7 @@ pub fn get_page_contents(doc: PdfDoc, page_dict: [DictEntry]) -> Vec<u8> fails {
             match resolved {
                 PdfObj.Stream { dict, data_start, data_len } => {
                     if ref_num > 0 {
-                        let sh_opt = parse_security_handler(doc, "")?
+                        let sh_opt = parse_security_handler(doc, doc.password)?
                         match sh_opt {
                             Option.Some(sh) => {
                                 let cipher = doc.bytes[data_start..(data_start + data_len)]
