@@ -795,12 +795,12 @@ pub fn jpx_idwt_97_1d(mut s: Vec<f64>) {
     while i < n { out.push(0.0); i = i + 1 }
     let k: u64 = 0
     while k < half {
-        out[2 * k] = s[k] / 1.230174104914
+        out[2 * k] = s[k] * 1.230174104914
         k = k + 1
     }
     k = 0
     while half + k < n {
-        out[2 * k + 1] = s[half + k] * 1.230174104914
+        out[2 * k + 1] = s[half + k] / 1.230174104914
         k = k + 1
     }
     // Step 1: update even with delta = -0.443506852043971

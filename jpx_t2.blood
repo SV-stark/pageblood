@@ -866,12 +866,27 @@ pub fn jpx_ebcot_t1_decode(
                 while x < bw {
                     let start_y = sy
                     if s_end - sy == 4 {
-                        let i0 = sy * bw + x
-                        let all_insig = sig[i0] == 0 && visited[i0] == 0
-                            && sig[i0 + bw] == 0 && visited[i0 + bw] == 0
-                            && sig[i0 + 2 * bw] == 0 && visited[i0 + 2 * bw] == 0
-                            && sig[i0 + 3 * bw] == 0 && visited[i0 + 3 * bw] == 0
-                        if all_insig {
+                        let can_rlc = true
+                        let rk: u64 = 0
+                        while rk < 4 && can_rlc {
+                            let ry = sy + rk
+                            let ridx_c = ry * bw + x
+                            if sig[ridx_c] != 0 || visited[ridx_c] != 0 {
+                                can_rlc = false
+                            } else {
+                                let has_nbr = (x > 0 && sig[ridx_c - 1] != 0)
+                                    || (x + 1 < bw && sig[ridx_c + 1] != 0)
+                                    || (ry > 0 && sig[ridx_c - bw] != 0)
+                                    || (ry + 1 < bh && sig[ridx_c + bw] != 0)
+                                    || (x > 0 && ry > 0 && sig[ridx_c - bw - 1] != 0)
+                                    || (x + 1 < bw && ry > 0 && sig[ridx_c - bw + 1] != 0)
+                                    || (x > 0 && ry + 1 < bh && sig[ridx_c + bw - 1] != 0)
+                                    || (x + 1 < bw && ry + 1 < bh && sig[ridx_c + bw + 1] != 0)
+                                if has_nbr { can_rlc = false }
+                            }
+                            rk = rk + 1
+                        }
+                        if can_rlc {
                             if mq_decode_cx(mut mq, mut ctxs[17]) == 0 {
                                 x = x + 1
                                 continue
