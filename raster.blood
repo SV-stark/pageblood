@@ -1280,6 +1280,8 @@ struct GlyphCache {
     streams: AssetCache,
     images: Map<u64, DecodedImage>,
     image_count: u64,
+    fonts: Map<u64, FontEntry>,
+    font_count: u64,
 }
 
 fn glyph_cache_new() -> GlyphCache {
@@ -1288,6 +1290,8 @@ fn glyph_cache_new() -> GlyphCache {
         streams: asset_cache_new(16 * 1024 * 1024),
         images: Map.new(),
         image_count: 0,
+        fonts: Map.new(),
+        font_count: 0,
     }
 }
 
@@ -1360,7 +1364,7 @@ fn find_xobj(xobjs: [XObjEntry], name: str) -> Option<PdfObj> {
     Option.None
 }
 
-fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, Vec<GsEntry>, Vec<XObjEntry>) fails { PdfError } {
+fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry], mut cache: GlyphCache) -> (Vec<FontEntry>, Vec<GsEntry>, Vec<XObjEntry>) fails { PdfError } {
     let fonts: Vec<FontEntry> = []
     let gs_list: Vec<GsEntry> = []
     let xobjs: Vec<XObjEntry> = []
@@ -1433,6 +1437,22 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                     let fi: u64 = 0
                                     while fi < fd.len() {
                                         let fname = fd[fi].key.clone()
+                                        let fref_num: u64 = match fd[fi].val {
+                                            PdfObj.Ref(r) => r.num,
+                                            _ => 0,
+                                        }
+                                        if fref_num > 0 {
+                                            match cache.fonts.lookup(fref_num) {
+                                                Option.Some(hit) => {
+                                                    let reused = hit.clone()
+                                                    reused.name = fname
+                                                    fonts.push(reused)
+                                                    fi = fi + 1
+                                                    continue
+                                                },
+                                                Option.None => (),
+                                            }
+                                        }
                                         let fobj = resolve(doc, fd[fi].val.clone())?
                                         let loaded_ttf: Option<TtfFont> = Option.None
                                         let cff_b: Vec<u8> = []
@@ -1693,7 +1713,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                         } else {
                                             Option.None
                                         }
-                                        fonts.push(FontEntry {
+                                        let new_fe = FontEntry {
                                             name: fname,
                                             base_font: bfont_name,
                                             ttf: loaded_ttf,
@@ -1712,7 +1732,12 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                             first_char: fm_first,
                                             widths: fm_widths,
                                             cid_widths: fm_cid,
-                                        })
+                                        }
+                                        if fref_num > 0 && cache.font_count < 64 {
+                                            cache.fonts.insert(fref_num, new_fe.clone())
+                                            cache.font_count = cache.font_count + 1
+                                        }
+                                        fonts.push(new_fe)
                                         fi = fi + 1
                                     }
                                 },
@@ -3037,7 +3062,7 @@ fn execute_xobject(
                         } catch {
                             PdfError { .. } => return (),
                         }
-                        let (ff, fg, fx) = load_resources_from_dict(doc, dict)?
+                        let (ff, fg, fx) = load_resources_from_dict(doc, dict, mut cache)?
                         let use_fonts = if ff.len() > 0 { ff } else { parent_fonts.to_vec() }
                         let use_gs = if fg.len() > 0 { fg } else { parent_gs_list.to_vec() }
                         let use_xobjs = if fx.len() > 0 { fx } else if parent_xobjs.len() <= 2048 { parent_xobjs.to_vec() } else { [] }
@@ -3499,7 +3524,7 @@ fn execute_content_stream(
                                                 let pbytes: Vec<u8> = if cw * ch <= 524_288 { try { get_stream_bytes_cached(doc, mut cache, pref.clone())? } catch { PdfError { .. } => [] } } else { [] }
                                                 if pbytes.len() > 0 {
                                                     let cell_pm = pixmap_clear_rgba(cw, ch)
-                                                    let (pfonts, pgs, pxobjs) = load_resources_from_dict(doc, pdict)?
+                                                    let (pfonts, pgs, pxobjs) = load_resources_from_dict(doc, pdict, mut cache)?
                                                     let pshadings = load_shadings_from_dict(doc, pdict)?
                                                     let p_gs = default_gstate(cw.to_f64(), ch.to_f64())
                                                     let p_vp = Mat { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: -pinfo.bbox_x0, f: pinfo.bbox_y1 }
@@ -3565,7 +3590,7 @@ fn execute_content_stream(
                                                 let pbytes: Vec<u8> = if cw * ch <= 524_288 { try { get_stream_bytes_cached(doc, mut cache, pref.clone())? } catch { PdfError { .. } => [] } } else { [] }
                                                 if pbytes.len() > 0 {
                                                     let cell_pm = pixmap_clear_rgba(cw, ch)
-                                                    let (pfonts, pgs, pxobjs) = load_resources_from_dict(doc, pdict)?
+                                                    let (pfonts, pgs, pxobjs) = load_resources_from_dict(doc, pdict, mut cache)?
                                                     let pshadings = load_shadings_from_dict(doc, pdict)?
                                                     let p_gs = default_gstate(cw.to_f64(), ch.to_f64())
                                                     let p_vp = Mat { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: -pinfo.bbox_x0, f: pinfo.bbox_y1 }
@@ -4197,12 +4222,12 @@ fn render_page_tile_with_pages(
         e: rot_vp.e - tile_x.to_f64(),
         f: rot_vp.f - tile_y.to_f64(),
     }
-    let (fonts, gs_list, xobjs) = load_resources_from_dict(doc, pd)?
+    let cache = glyph_cache_new()
+    let (fonts, gs_list, xobjs) = load_resources_from_dict(doc, pd, mut cache)?
     let shadings = load_shadings_from_dict(doc, pd)?
     let patterns = load_patterns_from_dict(doc, pd)?
     let color_spaces = load_colorspaces_from_dict(doc, pd)?
     let content = get_page_contents(doc, pd)?
-    let cache = glyph_cache_new()
     let init_gs = default_gstate(tile_w.to_f64(), tile_h.to_f64())
     execute_content_stream(doc, mut pm, content, init_gs, fonts, gs_list, xobjs, shadings, patterns, color_spaces, mut cache, viewport, 0)?
     render_page_annotations(doc, mut pm, pd, init_gs, fonts, gs_list, xobjs, mut cache, viewport)?
