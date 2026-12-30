@@ -2657,11 +2657,14 @@ fn execute_xobject(
                                         Option.Some(decode_ccitt_g3_1d_opts(raw_slice, iw, ih, black_is_1, byte_align))
                                     }
                                 } else if f == "DCTDecode" || f == "DCT" {
+                                    let im_m = mat_mul(parent_gs.ctm, viewport)
+                                    let dw = (im_m.a.abs() + im_m.b.abs()).to_u64() + 1
+                                    let dh = (im_m.c.abs() + im_m.d.abs()).to_u64() + 1
                                     if is_progressive_jpeg(raw_slice) {
                                         let _scans = parse_progressive_jpeg_scans(raw_slice)
-                                        decode_jpeg(raw_slice)
+                                        decode_jpeg_scaled(raw_slice, dw, dh)
                                     } else {
-                                        decode_jpeg(raw_slice)
+                                        decode_jpeg_scaled(raw_slice, dw, dh)
                                     }
                                 } else if f == "JBIG2Decode" {
                                     let globals: Vec<u8> = []
@@ -2732,7 +2735,7 @@ fn execute_xobject(
                             }
                             match decoded_img {
                                 Option.Some(di) => {
-                                    if img_key > 0 && cache.image_count < 128 && di.width * di.height <= 4_000_000 {
+                                    if img_key > 0 && cache.image_count < 64 && di.width * di.height <= 500_000 {
                                         cache.images.insert(img_key, di.clone())
                                         cache.image_count = cache.image_count + 1
                                     }

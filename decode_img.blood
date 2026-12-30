@@ -966,20 +966,43 @@ fn jpeg_header_is_progressive(input: [u8]) -> bool {
     false
 }
 
+fn jpeg_pick_scale(src_w: u64, src_h: u64, dst_w: u64, dst_h: u64) -> u32 {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 { return 8 }
+    if src_w <= dst_w * 8 / 7 && src_h <= dst_h * 8 / 7 { return 8 }
+    // Choose smallest DCT scale in {1, 2, 4, 8} eighths whose decoded size stays >= target size.
+    if (src_w + 7) / 8 >= dst_w && (src_h + 7) / 8 >= dst_h { return 1 }
+    if (src_w * 2 + 7) / 8 >= dst_w && (src_h * 2 + 7) / 8 >= dst_h { return 2 }
+    if (src_w * 4 + 7) / 8 >= dst_w && (src_h * 4 + 7) / 8 >= dst_h { return 4 }
+    8
+}
+
 pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
+    decode_jpeg_scaled(input, 0, 0)
+}
+
+pub fn decode_jpeg_scaled(input: [u8], target_w: u64, target_h: u64) -> Option<DecodedImage> {
     if input.len() < 4 || input[0] != 255 || input[1] != 216 {
         return Option.None
     }
     let is_cmyk = jpeg_header_is_cmyk(input)
     let is_prog = jpeg_header_is_progressive(input)
-    // Fast path: official pure-Blood `image` crate (`scale: 8` = full 8/8 resolution; earlier `scale: 1` was 1/8th DC-only).
+    // Fast path: official pure-Blood `image` crate (`scale: 1,2,4,8` eighths; 8 = full resolution).
     // Keep 4-component CMYK/YCCK on the pure-Blood path when PDF /Decode or APP14 inversion applies.
     let _ = is_prog
     let fast_img: Option<image.Image> = if is_cmyk {
         Option.None
     } else {
+        let caps = image.Caps.default()
+        let scale: u32 = if target_w > 0 && target_h > 0 {
+            match image.probe(input, caps) {
+                Option.Some(hdr) => jpeg_pick_scale(hdr.w.to_u64(), hdr.h.to_u64(), target_w, target_h),
+                Option.None => 8,
+            }
+        } else {
+            8
+        }
         try {
-            Option.Some(image.jpeg_decode_with(input, image.Caps.default(), image.JpegOptions { scale: 8, conversion: .Pillow })?)
+            Option.Some(image.jpeg_decode_with(input, caps, image.JpegOptions { scale, conversion: .Pillow })?)
         } catch {
             _ => Option.None,
         }
