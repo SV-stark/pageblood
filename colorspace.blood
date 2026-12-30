@@ -753,6 +753,10 @@ pub fn cs_eval_color(cs: ColorSpace, comps: [f64]) -> Color {
                 // Common CMK DeviceN subset (e.g., [/Cyan /Magenta /Black] /DeviceCMYK)
                 return cmyk_to_rgb(comps[0], comps[1], 0.0, comps[2])
             }
+            if alt_name == "DeviceCMYK" && n_components == 1 && comps.len() >= 1 {
+                // Common K-only DeviceN subset (e.g., [/Black] /DeviceCMYK)
+                return cmyk_to_rgb(0.0, 0.0, 0.0, comps[0])
+            }
             // Average tint fallback when alternate TintTransform function is absent
             let sum: f64 = 0.0
             let i: u64 = 0

@@ -81,6 +81,17 @@ pub fn eval_pdf_function(doc: PdfDoc, func_obj: PdfObj, t_in: f64) -> Vec<f64> f
                         let lo: f64 = if seg == 0 { 0.0 } else { bounds[seg - 1] }
                         let hi: f64 = if seg < bounds.len() { bounds[seg] } else { 1.0 }
                         if hi > lo { sub_t = (t - lo) / (hi - lo) }
+                        match dict_get(fdict, "Encode") {
+                            Option.Some(PdfObj.Array(ea)) => {
+                                let ei = seg * 2
+                                if ei + 1 < ea.len() {
+                                    let e0 = obj_as_f64(ea[ei])
+                                    let e1 = obj_as_f64(ea[ei + 1])
+                                    sub_t = e0 + sub_t * (e1 - e0)
+                                }
+                            },
+                            _ => (),
+                        }
                         return eval_pdf_function(doc, fa[seg].clone(), sub_t)?
                     },
                     _ => (),
