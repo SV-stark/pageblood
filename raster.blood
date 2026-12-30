@@ -4027,18 +4027,31 @@ fn execute_content_stream(
     }
 }
 
+fn resolve_box_num(doc: PdfDoc, o: PdfObj) -> f64 {
+    let r = try { resolve(doc, o)? } catch { PdfError { .. } => return 0.0 }
+    obj_as_f64(r)
+}
+
 fn page_box_and_rotate(doc: PdfDoc, pd: [DictEntry]) -> (f64, f64, f64, f64, i64) fails { PdfError } {
     let mb_x0: f64 = 0.0
     let mb_y0: f64 = 0.0
-    let mb_x1: f64 = 595.28
-    let mb_y1: f64 = 841.89
+    let mb_x1: f64 = 612.0
+    let mb_y1: f64 = 792.0
     match page_get_inherited(doc, pd, "MediaBox")? {
         Option.Some(PdfObj.Array(mb)) => {
             if mb.len() >= 4 {
-                mb_x0 = obj_as_f64(mb[0])
-                mb_y0 = obj_as_f64(mb[1])
-                mb_x1 = obj_as_f64(mb[2])
-                mb_y1 = obj_as_f64(mb[3])
+                let x0 = resolve_box_num(doc, mb[0].clone())
+                let y0 = resolve_box_num(doc, mb[1].clone())
+                let x1 = resolve_box_num(doc, mb[2].clone())
+                let y1 = resolve_box_num(doc, mb[3].clone())
+                if x0 > x1 { let t = x0; x0 = x1; x1 = t }
+                if y0 > y1 { let t = y0; y0 = y1; y1 = t }
+                if x1 > x0 && y1 > y0 {
+                    mb_x0 = x0
+                    mb_y0 = y0
+                    mb_x1 = x1
+                    mb_y1 = y1
+                }
             }
         },
         _ => (),
@@ -4047,14 +4060,22 @@ fn page_box_and_rotate(doc: PdfDoc, pd: [DictEntry]) -> (f64, f64, f64, f64, i64
     match page_get_inherited(doc, pd, "CropBox")? {
         Option.Some(PdfObj.Array(cb)) => {
             if cb.len() >= 4 {
-                let cx0 = obj_as_f64(cb[0])
-                let cy0 = obj_as_f64(cb[1])
-                let cx1 = obj_as_f64(cb[2])
-                let cy1 = obj_as_f64(cb[3])
-                if cx0 > mb_x0 { mb_x0 = cx0 }
-                if cy0 > mb_y0 { mb_y0 = cy0 }
-                if cx1 < mb_x1 { mb_x1 = cx1 }
-                if cy1 < mb_y1 { mb_y1 = cy1 }
+                let cx0 = resolve_box_num(doc, cb[0].clone())
+                let cy0 = resolve_box_num(doc, cb[1].clone())
+                let cx1 = resolve_box_num(doc, cb[2].clone())
+                let cy1 = resolve_box_num(doc, cb[3].clone())
+                if cx0 > cx1 { let t = cx0; cx0 = cx1; cx1 = t }
+                if cy0 > cy1 { let t = cy0; cy0 = cy1; cy1 = t }
+                let ix0 = if cx0 > mb_x0 { cx0 } else { mb_x0 }
+                let iy0 = if cy0 > mb_y0 { cy0 } else { mb_y0 }
+                let ix1 = if cx1 < mb_x1 { cx1 } else { mb_x1 }
+                let iy1 = if cy1 < mb_y1 { cy1 } else { mb_y1 }
+                if ix1 > ix0 && iy1 > iy0 {
+                    mb_x0 = ix0
+                    mb_y0 = iy0
+                    mb_x1 = ix1
+                    mb_y1 = iy1
+                }
             }
         },
         _ => (),
