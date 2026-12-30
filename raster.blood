@@ -2795,7 +2795,22 @@ fn execute_xobject(
                                 }
                                 let smask_opt: Option<DecodedImage> = match mask_obj_opt {
                                     Option.Some(smo) => {
-                                        match resolve(doc, smo.clone())? {
+                                        let sm_key: u64 = match smo {
+                                            PdfObj.Ref(r) => r.num,
+                                            _ => 0,
+                                        }
+                                        let sm_hit: Option<DecodedImage> = if sm_key > 0 {
+                                            match cache.images.lookup(sm_key) {
+                                                Option.Some(hit) => Option.Some(hit.clone()),
+                                                Option.None => Option.None,
+                                            }
+                                        } else {
+                                            Option.None
+                                        }
+                                        if sm_hit.is_some() {
+                                            sm_hit
+                                        } else {
+                                        let sm_decoded: Option<DecodedImage> = match resolve(doc, smo.clone())? {
                                             PdfObj.Stream { dict: sdict, data_start: sstart, data_len: slen } => {
                                                 let sw = match dict_get_int(sdict, "Width") { Option.Some(x) => x.to_u64(), Option.None => 0 }
                                                 let sh = match dict_get_int(sdict, "Height") { Option.Some(x) => x.to_u64(), Option.None => 0 }
@@ -2857,7 +2872,15 @@ fn execute_xobject(
                                                     } else {
                                                         try {
                                                             let sdec = get_stream_bytes(doc, smo.clone())?
-                                                            Option.Some(decode_raw_image(sdec, sw, sh, sbpc, "DeviceGray", false))
+                                                            if sbpc == 1 && sw * sh > 4_000_000 {
+                                                                // Keep huge 1-bpc /SMask packed (8x less RAM/CPU than expanding to Gray8)
+                                                                let inv: Vec<u8> = Vec.with_capacity<u8>(sdec.len())
+                                                                let ki: u64 = 0
+                                                                while ki < sdec.len() { inv.push(sdec[ki] ^ 255u8); ki = ki + 1 }
+                                                                Option.Some(DecodedImage { width: sw, height: sh, data: ImgData.Mono1Bit(inv) })
+                                                            } else {
+                                                                Option.Some(decode_raw_image(sdec, sw, sh, sbpc, "DeviceGray", false))
+                                                            }
                                                         } catch {
                                                             PdfError { .. } => Option.None,
                                                         }
@@ -2896,6 +2919,25 @@ fn execute_xobject(
                                                 }
                                             },
                                             _ => Option.None,
+                                        }
+                                        match sm_decoded {
+                                            Option.Some(smd) => {
+                                                if sm_key > 0 && cache.image_count < 64 && smd.width * smd.height <= 4_000_000 {
+                                                    cache.images.insert(sm_key, smd.clone())
+                                                    cache.image_count = cache.image_count + 1
+                                                } else if sm_key > 0 && cache.image_count < 64 {
+                                                    match smd.data {
+                                                        ImgData.Mono1Bit(_) => {
+                                                            cache.images.insert(sm_key, smd.clone())
+                                                            cache.image_count = cache.image_count + 1
+                                                        },
+                                                        _ => (),
+                                                    }
+                                                }
+                                                Option.Some(smd)
+                                            },
+                                            Option.None => Option.None,
+                                        }
                                         }
                                     },
                                     Option.None => Option.None,
