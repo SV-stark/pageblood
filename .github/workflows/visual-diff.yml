@@ -11,6 +11,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  BLOOD_VERSION: "0.0.26"
+
 jobs:
   visual-diff:
     runs-on: ubuntu-latest
@@ -18,12 +21,24 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Python deps (MuPDF + Pillow)
         run: pip install --quiet pymupdf pillow
-      - name: Install Blood
-        uses: anomalyco/blood@main
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          curl -fsSL "$url" -o /tmp/blood.tar.gz
+          mkdir -p /tmp/blood
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+          blood_bin="$(find /tmp/blood -name blood -type f | head -n 1)"
+          if [ -z "$blood_bin" ]; then
+            echo "blood binary not found" >&2
+            exit 1
+          fi
+          chmod +x "$blood_bin"
+          echo "$(dirname "$blood_bin")" >> "$GITHUB_PATH"
+          "$blood_bin" --version
       - name: Build pageblood CLI
         run: |
           blood pkg fetch
-          blood build --release pageblood.main -o pageblood_bench
+          blood build pageblood.main -o pageblood_bench --release
       - name: Run fuzz smoke test (100 mutated cases)
         run: python scripts/fuzz_smoke.py ./pageblood_bench "" 100
       - name: Run MuPDF pixel diff on repo sample PDFs
