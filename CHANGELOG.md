@@ -2,6 +2,36 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [0.20.0] - 2026-12-30
+
+### Added
+- **Pure-Blood Adobe Type 1 font engine (`type1.blood`, `raster.blood`):** Added `parse_type1_font` (PFB segment stripping, PFA hex / binary `eexec` decryption, `/lenIV`, `/Subrs`, `/CharStrings` with `RD`/`-|`, cleartext `/Encoding`), recursive `t1_exec` interpreter with shared subroutine state (`hsbw`/`sbw`, `div`, `callothersubr`/`pop`, `vhcurveto`/`hvcurveto`, `setcurrentpoint`), and `type1_cp_to_name` (`e97f134`). Fixes `2201.00069.pdf` (**`MAE 26.23 → 10.12 / 255`**), `test_4026.pdf` (**`MAE 15.51 → 6.25 / 255`**), and `test_5055.pdf` (**`MAE 26.51 → 21.93 / 255`**).
+- **Full CFF Type 2 charstring interpreter & local `Subrs` (`cff.blood`, `raster.blood`):** Added `cff_find_lsubrs_index` (TopDICT `Private` op `18` → PrivateDICT `Subrs` op `19`), Appendix A `cff_ascii_to_sid`, and replaced the stripped-down `decode_type2_charstring_with_subrs` with a full recursive `cff_exec_t2` interpreter sharing `(st, stack, segs)` across `callsubr`/`callgsubr` and supporting `255` (16.16 fixed), stems/hintmasks, `hmoveto`/`vmoveto`, `hlineto`/`vlineto`, `rrcurveto`, `rcurveline`, `rlinecurve`, `vvcurveto`, `hhcurveto`, `vhcurveto`, and `hvcurveto` (`1915d08`).
+- **`/PatternType 2` shading patterns & polygon masking (`raster.blood`, `colorspace.blood`):** Dispatched `/PatternType 2` dictionary patterns (`active_pat_sh` + `active_pat_sh_mat`, saved/restored on `q`/`Q`, cleared on color ops) across all 4 fill operators via polygon-masked `render_shading_clipped_path` (+ `save_pixmap_region`), and added `/DeviceN [ /Cyan /Magenta /Black ]` CMK → CMYK mapping (`6ac9e12`, `b33fe57`). Fixes `test_4466.pdf` (**`MAE 36.42 → 18.66 / 255`**).
+- **`/Encoding` CMap `begincidchar`/`begincidrange` parsing (`raster.blood`):** Added `cmap_is_one_byte`, `parse_encoding_cid_map`, and `FontEntry.enc_cid_map` so custom 1-byte `/Encoding` CMap Type0 fonts step by 1 byte, map `code → CID → GID`, and resolve CID widths (`bd51e70`, `97924e5`). Fixes `test_3594.pdf` (**`MAE 34.71 → 9.34 / 255`**, `5.41% → 67.33%` match).
+- **Matrix-aware tiling & contextual shaping helpers (`mesh_shading.blood`, `shaping.blood`, `lib.blood`):** Added `render_tiling_pattern_fill_mat`, `otf_count_gpos_context_lookups`, `otf_match_chain_fmt3`, `otf_gsub_chain_context_matches`, and `otf_gpos_chain_context_matches` (`5a74f65`).
+- **CCITT G3 1D options & spot color tint helpers (`decode_img.blood`, `colorspace.blood`):** Added `decode_ccitt_g3_1d_opts` (`EncodedByteAlign`, `BlackIs1`) and `eval_separation_tint_exp` / `eval_devicen_tint_colors` (`a6cf0df`).
+
+### Fixed
+- **Multi-tile JPEG 2000 EBCOT calibration (`jpx_t2.blood`, `jbig2_jpx.blood`):**
+  - Enforced the ISO/IEC 15444-1 §D.3.4 12-neighbor insignificance check for Run-Length Coding (`can_rlc`) and fixed inverted CDF 9/7 IDWT `K = 1.230174104914` scaling (`s[k] * K` even, `s[half+k] / K` odd) (`960e25d`: `test_4125.pdf` **`MAE 105.99 → 11.12 / 255`**).
+  - Checked all 8 neighbors for Table D.4 `MR` context `14` vs `15` (`a226bf1`: `test_4125.pdf` **`MAE 11.12 → 5.42 / 255`**, `0.12% → 90.34%` match).
+- **Tiling pattern state save/restore & RGBA Porter-Duff alpha (`raster.blood`, `mesh_shading.blood`):** Saved/restored `active_pat_*` / `active_stroke_pat_*` on `q`/`Q`, cleared them on `rg`/`RG`, added `pixmap_clear_rgba`, and updated `blend_pixel_bm`, `blend_pixel_clipped`, and `render_tiling_pattern_fill` for proper RGBA source-over compositing (`bd51e70`, `0b6c47f`: `bug1945.pdf` **`MAE 43.10 → 10.09 / 255`**).
+- **Baseline `SOF0`/`SOF1` JPEG sharpness (`decode_img.blood`):** Added `jpeg_header_is_progressive` to route baseline `SOF0`/`SOF1` JPEGs through the full-resolution pure-Blood IDCT decoder while keeping `image.jpeg_decode` for `SOF2` progressive JPEGs (`3b6964b`: `test_4147.pdf` **`28.84 → 9.46`**, `test_3594.pdf` **`34.71 → 14.28`**, `bug1945.pdf` **`10.09 → 7.66`**).
+- **Non-CID CFF `hoisted_charset` (`raster.blood`):** Removed the erroneous `&& is_cid` guard on `cff_find_charset_offset` (`f6db05d`: `001003ED.pdf` **`37.26 → 28.32`**, `test_2635.pdf` **`26.11 → 14.80`**, `test_4965.pdf` **`25.10 → 11.58`**, `test-4055.pdf` **`22.04 → 11.07`**, `github_sample.pdf` **`21.16 → 11.75`**).
+- **`/ImageMask true` default `/Decode [0 1]` polarity (`raster.blood`):** Applied ISO 32000-1 §8.9.6.2 default polarity to non-CCITT/non-JBIG2 `/ImageMask true` streams (`5318982`, `6e64ddd`: `001003ED.pdf` **`28.32 → 9.25 / 255`**, `test_2634.pdf` **`0.97 / 255`**, `test_4790.pdf` **`3.17 / 255`**).
+- **Chained `[/FlateDecode /DCTDecode]` image filters (`syntax.blood`, `raster.blood`):** Unwrapped multi-element `/Filter` arrays (`farr.len() >= 1`), passed image-level codecs through `apply_single_filter`, and dispatched decompressed `FF D8` JPEG bytes to `decode_jpeg` (`03e2687`: `test_4090.pdf` **`MAE 21.64 → 2.84 / 255`**, `91.47%` match).
+- **Subset TrueType `code → GID` fallback & shading blend mode (`ttf.blood`, `raster.blood`, `shading.blood`):** Returned `0` from `ttf_lookup_gid` when no usable `cmap` exists so `draw_text_bytes` falls back to `code` as GID, and switched axial/radial shading writes to `blend_pixel_bm` (`2150233`: `test_3478.pdf` **`MAE 16.33 → 6.82 / 255`**, `88.39%` match).
+- **Inherited page refs & password forwarding (`syntax.blood`):** Resolved indirect refs in `page_get_inherited` (`test_2861.pdf`: `595.28×841.89 → 432×648`) and passed `doc.password` in `get_page_contents` (`889aa4f`).
+
+### Verified (Blood `0.0.26`)
+- **MuPDF visual fidelity (72 DPI, `197/199` compared, `0` `pageblood` errors/timeouts, `197/197` exact dimensions):**
+  - **Mean MAE:** `11.32 → 6.49 →` **`3.96 / 255`** (**`-65.0%`** from baseline)
+  - **Median MAE:** `3.47 → 3.24 →` **`2.85 / 255`** (**`-17.9%`**)
+  - **Median match (`<=8/ch`):** `92.94% → 94.42% →` **`94.74%`**
+  - **NEAR (`MAE <= 2`):** **`82 / 197`** · **GOOD (`MAE <= 5`):** **`140 / 197` (`71.1%`)** · **HIGH (`MAE > 15`):** `37 → 22 →` **`5 / 197`** (**`-86.5%`**)
+- **PDF.js corpus (`1,134` PDFs, 72 DPI, 10s timeout, `6e64ddd`):** **`1,112 / 1,134 PASS (98.1%)`**, `19 PDF_ERROR`, `3 TIMEOUT`, **`0 CRASH`**, median **`90.0 ms`**, mean **`139.0 ms`**.
+
 ## [0.19.0] - 2026-12-29
 
 ### Added
