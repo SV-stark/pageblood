@@ -1704,7 +1704,8 @@ pub fn get_page_contents(doc: PdfDoc, page_dict: [DictEntry]) -> Vec<u8> fails {
                     return std.bytes.Bytes.into_vec(move out)
                 },
                 PdfObj.Null => return [],
-                _ => fail PdfError { msg: "unexpected /Contents type", at: 0 },
+                // Match pdf.js / PDFium / MuPDF: treat non-stream, non-array /Contents as empty.
+                _ => return [],
             }
         },
     }
