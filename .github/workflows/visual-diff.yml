@@ -18,7 +18,7 @@ jobs:
   visual-diff:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install Python deps (MuPDF + Pillow)
         run: pip install --quiet pymupdf pillow
       - name: Install Blood ${{ env.BLOOD_VERSION }}
