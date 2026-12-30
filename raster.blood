@@ -3206,6 +3206,7 @@ fn execute_content_stream(
     let args: Vec<PdfObj> = Vec.with_capacity<PdfObj>(16)
     let op_pos: u64 = 0
     let gs = init_gs.clone()
+    let dev_mat = mat_mul(gs.ctm, viewport)
     let path: Vec<Seg> = []
     let is_simple_rect = false
     let rect_x0: f64 = 0.0
@@ -3261,6 +3262,7 @@ fn execute_content_stream(
         } else if nm == "Q" {
             if stack.len() > 0 {
                 gs = stack.pop() ?? init_gs
+                dev_mat = mat_mul(gs.ctm, viewport)
             }
             if pat_stack_cell.len() > 0 {
                 active_pat_cell = pat_stack_cell.pop() ?? Option.None
@@ -3291,6 +3293,7 @@ fn execute_content_stream(
                     f: obj_as_f64(args[5]),
                 }
                 gs.ctm = mat_mul(m, gs.ctm)
+                dev_mat = mat_mul(gs.ctm, viewport)
             }
         } else if nm == "gs" {
             if args.len() >= 1 {
@@ -3568,9 +3571,8 @@ fn execute_content_stream(
                 is_simple_rect = false
                 let nx = obj_as_f64(args[0])
                 let ny = obj_as_f64(args[1])
-                let m = mat_mul(gs.ctm, viewport)
-                let (p0x, p0y) = mat_apply(m, cur_x, cur_y)
-                let (p1x, p1y) = mat_apply(m, nx, ny)
+                let (p0x, p0y) = mat_apply(dev_mat, cur_x, cur_y)
+                let (p1x, p1y) = mat_apply(dev_mat, nx, ny)
                 path.push(Seg { x0: p0x, y0: p0y, x1: p1x, y1: p1y })
                 cur_x = nx
                 cur_y = ny
@@ -3580,8 +3582,7 @@ fn execute_content_stream(
                 is_simple_rect = false
                 let x3 = obj_as_f64(args[4])
                 let y3 = obj_as_f64(args[5])
-                let m = mat_mul(gs.ctm, viewport)
-                push_cubic(mut path, m, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), obj_as_f64(args[2]), obj_as_f64(args[3]), x3, y3)
+                push_cubic(mut path, dev_mat, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), obj_as_f64(args[2]), obj_as_f64(args[3]), x3, y3)
                 cur_x = x3
                 cur_y = y3
             }
@@ -3591,8 +3592,7 @@ fn execute_content_stream(
                 is_simple_rect = false
                 let x3 = obj_as_f64(args[2])
                 let y3 = obj_as_f64(args[3])
-                let m = mat_mul(gs.ctm, viewport)
-                push_cubic(mut path, m, cur_x, cur_y, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), x3, y3)
+                push_cubic(mut path, dev_mat, cur_x, cur_y, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), x3, y3)
                 cur_x = x3
                 cur_y = y3
             }
@@ -3602,16 +3602,14 @@ fn execute_content_stream(
                 is_simple_rect = false
                 let x3 = obj_as_f64(args[2])
                 let y3 = obj_as_f64(args[3])
-                let m = mat_mul(gs.ctm, viewport)
-                push_cubic(mut path, m, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), x3, y3, x3, y3)
+                push_cubic(mut path, dev_mat, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), x3, y3, x3, y3)
                 cur_x = x3
                 cur_y = y3
             }
         } else if nm == "h" {
             is_simple_rect = false
-            let m = mat_mul(gs.ctm, viewport)
-            let (p0x, p0y) = mat_apply(m, cur_x, cur_y)
-            let (p1x, p1y) = mat_apply(m, start_x, start_y)
+            let (p0x, p0y) = mat_apply(dev_mat, cur_x, cur_y)
+            let (p1x, p1y) = mat_apply(dev_mat, start_x, start_y)
             path.push(Seg { x0: p0x, y0: p0y, x1: p1x, y1: p1y })
             cur_x = start_x
             cur_y = start_y
@@ -3621,12 +3619,11 @@ fn execute_content_stream(
                 let y = obj_as_f64(args[1])
                 let w = obj_as_f64(args[2])
                 let h = obj_as_f64(args[3])
-                let m = mat_mul(gs.ctm, viewport)
-                let (p0x, p0y) = mat_apply(m, x, y)
-                let (p1x, p1y) = mat_apply(m, x + w, y)
-                let (p2x, p2y) = mat_apply(m, x + w, y + h)
-                let (p3x, p3y) = mat_apply(m, x, y + h)
-                if path.len() == 0 && (m.b > -0.0001 && m.b < 0.0001) && (m.c > -0.0001 && m.c < 0.0001) {
+                let (p0x, p0y) = mat_apply(dev_mat, x, y)
+                let (p1x, p1y) = mat_apply(dev_mat, x + w, y)
+                let (p2x, p2y) = mat_apply(dev_mat, x + w, y + h)
+                let (p3x, p3y) = mat_apply(dev_mat, x, y + h)
+                if path.len() == 0 && (dev_mat.b > -0.0001 && dev_mat.b < 0.0001) && (dev_mat.c > -0.0001 && dev_mat.c < 0.0001) {
                     is_simple_rect = true
                     rect_x0 = p0x
                     rect_y0 = p0y

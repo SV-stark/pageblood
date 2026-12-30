@@ -68,6 +68,66 @@ pub struct PdfOp {
     pub args: Vec<PdfObj>,
 }
 
+fn fast_op_name(data: [u8], start: u64, end: u64) -> str {
+    let n = end - start
+    if n == 1 {
+        let b = data[start]
+        if b == 108u8 { return "l" }
+        if b == 99u8 { return "c" }
+        if b == 109u8 { return "m" }
+        if b == 104u8 { return "h" }
+        if b == 102u8 { return "f" }
+        if b == 70u8 { return "F" }
+        if b == 83u8 { return "S" }
+        if b == 115u8 { return "s" }
+        if b == 113u8 { return "q" }
+        if b == 81u8 { return "Q" }
+        if b == 110u8 { return "n" }
+        if b == 87u8 { return "W" }
+        if b == 118u8 { return "v" }
+        if b == 121u8 { return "y" }
+        if b == 103u8 { return "g" }
+        if b == 71u8 { return "G" }
+        if b == 107u8 { return "k" }
+        if b == 75u8 { return "K" }
+        if b == 66u8 { return "B" }
+        if b == 98u8 { return "b" }
+        if b == 119u8 { return "w" }
+        if b == 106u8 { return "j" }
+        if b == 74u8 { return "J" }
+        if b == 77u8 { return "M" }
+        if b == 100u8 { return "d" }
+    } else if n == 2 {
+        let b0 = data[start]
+        let b1 = data[start + 1]
+        if b0 == 114u8 && b1 == 101u8 { return "re" }
+        if b0 == 99u8 && b1 == 109u8 { return "cm" }
+        if b0 == 103u8 && b1 == 115u8 { return "gs" }
+        if b0 == 114u8 && b1 == 103u8 { return "rg" }
+        if b0 == 82u8 && b1 == 71u8 { return "RG" }
+        if b0 == 99u8 && b1 == 115u8 { return "cs" }
+        if b0 == 67u8 && b1 == 83u8 { return "CS" }
+        if b0 == 68u8 && b1 == 111u8 { return "Do" }
+        if b0 == 115u8 && b1 == 104u8 { return "sh" }
+        if b0 == 102u8 && b1 == 42u8 { return "f*" }
+        if b0 == 87u8 && b1 == 42u8 { return "W*" }
+        if b0 == 84u8 && b1 == 106u8 { return "Tj" }
+        if b0 == 84u8 && b1 == 74u8 { return "TJ" }
+        if b0 == 84u8 && b1 == 109u8 { return "Tm" }
+        if b0 == 84u8 && b1 == 100u8 { return "Td" }
+        if b0 == 84u8 && b1 == 102u8 { return "Tf" }
+        if b0 == 66u8 && b1 == 84u8 { return "BT" }
+        if b0 == 69u8 && b1 == 84u8 { return "ET" }
+    } else if n == 3 {
+        let b0 = data[start]
+        let b1 = data[start + 1]
+        let b2 = data[start + 2]
+        if b0 == 115u8 && b1 == 99u8 && b2 == 110u8 { return "scn" }
+        if b0 == 83u8 && b1 == 67u8 && b2 == 78u8 { return "SCN" }
+    }
+    bytes_to_ascii(data[start..end])
+}
+
 // Streaming content-stream parser: reads the next operator and its operands into the reused `args` buffer,
 // avoiding materializing all PdfOps in RAM on multi-megabyte streams.
 pub fn next_content_op(data: [u8], pos: u64, mut args: Vec<PdfObj>) -> Option<(str, u64)> {
@@ -99,7 +159,7 @@ pub fn next_content_op(data: [u8], pos: u64, mut args: Vec<PdfObj>) -> Option<(s
             if p == start {
                 p = p + 1
             } else {
-                let op_name = bytes_to_ascii(data[start..p])
+                let op_name = fast_op_name(data, start, p)
                 if op_name == "true" {
                     args.push(PdfObj.Bool(true))
                 } else if op_name == "false" {
