@@ -290,14 +290,53 @@ pub fn render_shading(
     let y0_u = if gs.clip.y0 > 0.0 { gs.clip.y0.to_u64() } else { 0 }
     let x1_u = if gs.clip.x1 < pm.width.to_f64() { gs.clip.x1.to_u64() } else { pm.width }
     let y1_u = if gs.clip.y1 < pm.height.to_f64() { gs.clip.y1.to_u64() } else { pm.height }
-    // Precompute a 256-entry color LUT so per-pixel shading never re-evaluates PDF functions.
+    if x1_u <= x0_u || y1_u <= y0_u { return () }
+    // Precompute a 256-entry color LUT (resolving FunctionType 2 once to avoid 256x indirect PDF parses).
     let lut: Vec<Color> = Vec.with_capacity<Color>(256)
-    let li: u64 = 0
-    while li < 256 {
-        let lt = li.to_f64() / 255.0
-        let lcomps = eval_pdf_function(doc, func_obj.clone(), lt)?
-        lut.push(cs_eval_color(cs, lcomps))
-        li = li + 1
+    let f_res = resolve(doc, func_obj.clone())?
+    let fast_t2 = false
+    let t2_c0: Vec<f64> = []
+    let t2_c1: Vec<f64> = []
+    let t2_n: f64 = 1.0
+    match f_res {
+        PdfObj.Dict(fd) => {
+            if (match dict_get_int(fd, "FunctionType") { Option.Some(ft) => ft, Option.None => -1 }) == 2 {
+                t2_n = match dict_get_real(fd, "N") { Option.Some(x) => x, Option.None => 1.0 }
+                match dict_get(fd, "C0") {
+                    Option.Some(PdfObj.Array(a)) => { let i: u64 = 0; while i < a.len() { t2_c0.push(obj_as_f64(a[i])); i = i + 1 } },
+                    _ => t2_c0.push(0.0),
+                }
+                match dict_get(fd, "C1") {
+                    Option.Some(PdfObj.Array(a)) => { let i: u64 = 0; while i < a.len() { t2_c1.push(obj_as_f64(a[i])); i = i + 1 } },
+                    _ => t2_c1.push(1.0),
+                }
+                fast_t2 = t2_n == 1.0 || t2_n == 2.0 || t2_n == 3.0
+            }
+        },
+        _ => (),
+    }
+    if fast_t2 {
+        let m_c = if t2_c0.len() < t2_c1.len() { t2_c0.len() } else { t2_c1.len() }
+        let comps: Vec<f64> = Vec.with_capacity<f64>(m_c)
+        let ci0: u64 = 0
+        while ci0 < m_c { comps.push(0.0); ci0 = ci0 + 1 }
+        let li: u64 = 0
+        while li < 256 {
+            let lt = li.to_f64() / 255.0
+            let tn = if t2_n == 1.0 { lt } else if t2_n == 2.0 { lt * lt } else { lt * lt * lt }
+            let ci: u64 = 0
+            while ci < m_c { comps[ci] = t2_c0[ci] + tn * (t2_c1[ci] - t2_c0[ci]); ci = ci + 1 }
+            lut.push(cs_eval_color(cs, comps))
+            li = li + 1
+        }
+    } else {
+        let li: u64 = 0
+        while li < 256 {
+            let lt = li.to_f64() / 255.0
+            let lcomps = eval_pdf_function(doc, f_res.clone(), lt)?
+            lut.push(cs_eval_color(cs, lcomps))
+            li = li + 1
+        }
     }
     if stype == 2 && coords.len() >= 4 {
         let ax0 = coords[0]
