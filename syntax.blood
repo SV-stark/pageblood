@@ -1,5 +1,9 @@
 namespace pageblood
 
+pub const MAX_OBJSTM_SIZE: u64 = 16 * 1024 * 1024
+pub const MAX_TOTAL_OBJSTM_SLOTS: u64 = 65_536
+pub const MAX_DEFLATE_BLOCKS: u64 = 1_000_000
+
 // Central resource/DoS safety limits for PDF parsing (inspired by zpdf ParseLimits).
 @derive(Copy)
 pub struct ParseLimits {
@@ -728,7 +732,7 @@ pub fn decode_flate(input: [u8], max_out: u64) -> Vec<u8> fails { PdfError } {
         let est = input.len() * 2
         if est > eff_max { eff_max } else { est }
     }
-    let opts = std.compress.deflate.Options { max_out: eff_max, max_blocks: 1_000_000, size_hint: hint }
+    let opts = std.compress.deflate.Options { max_out: eff_max, max_blocks: MAX_DEFLATE_BLOCKS, size_hint: hint }
     let r: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate_zlib(input, opts)?) } catch { e => inflate_err_none(e) }
     match r {
         Option.Some(v) => return v,
@@ -1443,6 +1447,12 @@ fn get_object_depth(doc: PdfDoc, num: u64, depth: u64) -> PdfObj fails { PdfErro
                     }
                     let first: u64 = first_i.to_u64()
                     let n_objs: u64 = n_objs_i.to_u64()
+                    if n_objs > MAX_TOTAL_OBJSTM_SLOTS {
+                        fail PdfError { msg: "ObjStm /N exceeds MAX_TOTAL_OBJSTM_SLOTS", at: objstm }
+                    }
+                    if index >= n_objs {
+                        fail PdfError { msg: "ObjStm index out of range", at: objstm }
+                    }
                     let raw = if dict_get(doc.trailer, "Encrypt").is_some() {
                         let dec_opt: Option<Vec<u8>> = try {
                             let sh_opt = parse_security_handler(doc, doc.password)?
@@ -1463,6 +1473,9 @@ fn get_object_depth(doc: PdfDoc, num: u64, depth: u64) -> PdfObj fails { PdfErro
                         }
                     } else {
                         decode_stream_raw(doc.bytes, dict, data_start, data_len)?
+                    }
+                    if raw.len() > MAX_OBJSTM_SIZE {
+                        fail PdfError { msg: "ObjStm decoded size exceeds MAX_OBJSTM_SIZE", at: objstm }
                     }
                     let hp: u64 = 0
                     let target_off: u64 = 0
