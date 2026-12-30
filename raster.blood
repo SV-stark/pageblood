@@ -1187,6 +1187,7 @@ pub struct FontEntry {
     pub cff_gsubrs: Option<CffIndex>,
     pub cff_lsubrs: Option<CffIndex>,
     pub type1_bytes: Vec<u8>,
+    pub t1_font: Option<Type1Font>,
     pub is_cid: bool,
     pub cid_to_gid: Vec<u8>,
     pub enc_cid_map: Map<u64, u64>,
@@ -1629,6 +1630,11 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                         } else {
                                             Option.None
                                         }
+                                        let hoisted_t1: Option<Type1Font> = if t1_b.len() > 0 {
+                                            parse_type1_font(t1_b)
+                                        } else {
+                                            Option.None
+                                        }
                                         fonts.push(FontEntry {
                                             name: fname,
                                             base_font: bfont_name,
@@ -1640,6 +1646,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry]) -> (Vec<FontEntry>, 
                                             cff_gsubrs: hoisted_gsubrs,
                                             cff_lsubrs: hoisted_lsubrs,
                                             type1_bytes: t1_b,
+                                            t1_font: hoisted_t1,
                                             is_cid: is_cid,
                                             cid_to_gid: cid_map,
                                             enc_cid_map: enc_cid_map,
@@ -2279,22 +2286,47 @@ fn draw_text_bytes(
                     }
                 }
                 if !drawn_cff && use_t1 && gs.render_mode != 3 {
-                    // Decode Type 1 glyph outline stream directly if present
-                    let (t1_segs, _) = decode_type1_charstring(fentry.type1_bytes)
-                    if t1_segs.len() > 0 {
-                        let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
-                        let m = mat_mul(mat_mul(mat_mul(trm, tm), gs.ctm), viewport)
-                        let p_segs: Vec<Seg> = Vec.with_capacity<Seg>(t1_segs.len())
-                        let si: u64 = 0
-                        while si < t1_segs.len() {
-                            let (sx0, sy0, sx1, sy1) = t1_segs[si]
-                            let (x0, y0) = mat_apply(m, sx0, sy0)
-                            let (x1, y1) = mat_apply(m, sx1, sy1)
-                            p_segs.push(Seg { x0: x0, y0: y0, x1: x1, y1: y1 })
-                            si = si + 1
-                        }
-                        fill_segments_aa(mut pm, p_segs, gs.fill, gs.fill_alpha, false, gs.clip)
-                        drawn_cff = true
+                    match fentry.t1_font {
+                        Option.Some(t1f) => {
+                            let gname: str = match t1f.encoding.lookup(code) {
+                                Option.Some(gn) => gn.clone(),
+                                Option.None => {
+                                    let cp = code
+                                    match fentry.tounicode {
+                                        Option.Some(cm) => {
+                                            match cm.map.lookup(code) {
+                                                Option.Some(s) => {
+                                                    if s.len() > 0 {
+                                                        let dec = std.text.decode_char(s, 0)
+                                                        cp = dec.c.to_u64()
+                                                    }
+                                                },
+                                                Option.None => (),
+                                            }
+                                        },
+                                        Option.None => (),
+                                    }
+                                    type1_cp_to_name(cp)
+                                },
+                            }
+                            let (t1_segs, _) = type1_render_glyph(t1f, gname)
+                            if t1_segs.len() > 0 {
+                                let trm = Mat { a: fsize * hscale, b: 0.0, c: 0.0, d: fsize, e: 0.0, f: gs.rise }
+                                let m = mat_mul(mat_mul(mat_mul(trm, tm), gs.ctm), viewport)
+                                let p_segs: Vec<Seg> = Vec.with_capacity<Seg>(t1_segs.len())
+                                let si: u64 = 0
+                                while si < t1_segs.len() {
+                                    let (sx0, sy0, sx1, sy1) = t1_segs[si]
+                                    let (x0, y0) = mat_apply(m, sx0, sy0)
+                                    let (x1, y1) = mat_apply(m, sx1, sy1)
+                                    p_segs.push(Seg { x0: x0, y0: y0, x1: x1, y1: y1 })
+                                    si = si + 1
+                                }
+                                fill_segments_aa(mut pm, p_segs, gs.fill, gs.fill_alpha, false, gs.clip)
+                                drawn_cff = true
+                            }
+                        },
+                        Option.None => (),
                     }
                 }
                 let (raw_segs, adv) = stroke_font_glyph(code)
