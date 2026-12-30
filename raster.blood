@@ -2316,7 +2316,21 @@ fn draw_text_bytes(
                                     },
                                     Option.None => (),
                                 }
-                                let sid_opt = cff_ascii_to_sid(cp)
+                                let sid_opt: Option<u64> = match cff_ascii_to_sid(cp) {
+                                    Option.Some(s) => Option.Some(s),
+                                    Option.None => if cp >= 0x80 && cp <= 0xFFFF {
+                                        let un = cff_cp_to_uni_name(cp)
+                                        match cff_find_string_sid(fentry.cff_bytes, un) {
+                                            Option.Some(s2) => Option.Some(s2),
+                                            Option.None => match cff_cp_to_afii_name(cp) {
+                                                Option.Some(an) => cff_find_string_sid(fentry.cff_bytes, an),
+                                                Option.None => Option.None,
+                                            },
+                                        }
+                                    } else {
+                                        Option.None
+                                    },
+                                }
                                 match (cff_charset_opt, sid_opt) {
                                     (Option.Some(cs_off), Option.Some(sid)) => {
                                         match cff_lookup_gid_by_cid(fentry.cff_bytes, cs_off, cs_idx.count, sid) {

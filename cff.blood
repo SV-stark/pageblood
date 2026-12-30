@@ -462,6 +462,87 @@ pub fn cff_ascii_to_sid(cp: u64) -> Option<u64> {
     Option.None
 }
 
+// Format a BMP code point (0x0080..0xFFFF) as Adobe glyph name "uniXXXX".
+pub fn cff_cp_to_uni_name(cp: u64) -> str {
+    let hex = std.bytes.of_str("0123456789ABCDEF")
+    let out = std.bytes.Bytes.with_capacity(7)
+    out.push_byte(117u8) // 'u'
+    out.push_byte(110u8) // 'n'
+    out.push_byte(105u8) // 'i'
+    out.push_byte(hex[(cp >> 12) & 15])
+    out.push_byte(hex[(cp >> 8) & 15])
+    out.push_byte(hex[(cp >> 4) & 15])
+    out.push_byte(hex[cp & 15])
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+// Map Cyrillic Unicode code points to legacy Adobe glyph names ("afii10017".."afii10097").
+pub fn cff_cp_to_afii_name(cp: u64) -> Option<str> {
+    let n: u64 = if cp >= 0x0410 && cp <= 0x0415 {
+        10017 + (cp - 0x0410) // А..Е
+    } else if cp == 0x0401 {
+        10023 // Ё
+    } else if cp >= 0x0416 && cp <= 0x042F {
+        10024 + (cp - 0x0416) // Ж..Я
+    } else if cp >= 0x0430 && cp <= 0x0435 {
+        10065 + (cp - 0x0430) // а..е
+    } else if cp == 0x0451 {
+        10071 // ё
+    } else if cp >= 0x0436 && cp <= 0x044F {
+        10072 + (cp - 0x0436) // ж..я
+    } else if cp == 0x2116 {
+        61352
+    } else {
+        return Option.None
+    }
+    let out = std.bytes.Bytes.with_capacity(9)
+    out.push_byte(97u8)  // 'a'
+    out.push_byte(102u8) // 'f'
+    out.push_byte(105u8) // 'i'
+    out.push_byte(105u8) // 'i'
+    let d4 = n / 10000
+    let d3 = (n / 1000) % 10
+    let d2 = (n / 100) % 10
+    let d1 = (n / 10) % 10
+    let d0 = n % 10
+    out.push_byte((48 + d4).to_u8())
+    out.push_byte((48 + d3).to_u8())
+    out.push_byte((48 + d2).to_u8())
+    out.push_byte((48 + d1).to_u8())
+    out.push_byte((48 + d0).to_u8())
+    Option.Some(try { out.to_str()? } catch { std.Malformed { .. } => return Option.None })
+}
+
+// Look up a custom glyph name in the CFF String INDEX (returning SID >= 391).
+pub fn cff_find_string_sid(d: [u8], name: str) -> Option<u64> {
+    if d.len() < 4 || name.len() == 0 { return Option.None }
+    let hdr_size = d[2].to_u64()
+    let name_idx = parse_cff_index(d, hdr_size)?
+    let top_idx = parse_cff_index(d, name_idx.end_pos)?
+    let str_idx = parse_cff_index(d, top_idx.end_pos)?
+    let nb = std.bytes.of_str(name)
+    let nlen = nb.len()
+    let i: u64 = 0
+    while i < str_idx.count {
+        match cff_index_item(str_idx, i) {
+            Option.Some((s, e)) => {
+                if e - s == nlen && e <= d.len() {
+                    let ok = true
+                    let k: u64 = 0
+                    while k < nlen {
+                        if d[s + k] != nb[k] { ok = false; break }
+                        k = k + 1
+                    }
+                    if ok { return Option.Some(391 + i) }
+                }
+            },
+            Option.None => (),
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
 // Look up a CFF glyph ID (GID) from a CID/SID using the CFF charset table (Formats 0, 1, 2).
 pub fn cff_lookup_gid_by_cid(d: [u8], charset_off: u64, num_glyphs: u64, cid: u64) -> Option<u64> {
     if cid == 0 { return Option.Some(0) }
