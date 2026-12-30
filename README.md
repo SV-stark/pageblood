@@ -71,7 +71,7 @@ Package {
     deps: [
         Dep {
             name: "pageblood"
-            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.20.0" }
+            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.21.0" }
         }
     ]
 }
@@ -155,6 +155,32 @@ Desktop GUI launch and memory benchmark on Windows opening a 15-page, `0.43 MB` 
 
 - **`2.5×–3.6×` less peak RAM** on text pages than PyMuPDF (`14.7–24.1 MB` vs `52.7–59.8 MB`).
 - **Warm in-process MuPDF reference** (excluding Python + import startup): `54.3–89.7 ms` (so cold `pageblood` CLI is within `1.5×–2.35×` of warm C MuPDF).
+
+---
+
+### Full-Corpus Speed & RAM vs `mutool.exe 1.28.5` (`199` PDFs @ `72 DPI`)
+
+Head-to-head cold CLI benchmark across the entire `pymupdf/PyMuPDF` `tests` corpus (`199` PDFs, page 1, `72 DPI`, `10 s` timeout, Win32 `GetProcessMemoryInfo`):
+
+| Metric | **`pageblood_bench.exe` (`v0.21.0`)** | `mutool.exe 1.28.5` | Comparison |
+| :--- | ---: | ---: | :--- |
+| **Binary size** | **`1.59 MiB`** | `44.32 MiB` | **`27.8×` smaller** |
+| **Success rate** | **`199 / 199`** (`0` err, `0` timeout) | `195 / 199` (`3` err, `1` timeout) | **`+4` PDFs** |
+| **Time — Mean** | **`199.0 ms`** | `738.2 ms` | **`3.71×` faster** |
+| **Time — Median** | **`129.8 ms`** | `651.8 ms` | **`0.19×` (`5.02×` faster)** |
+| **Time — p95** | **`590.7 ms`** | `1,016.7 ms` | **`1.72×` faster** |
+| **Time — Max** | **`1,773.7 ms`** | `4,724.2 ms` | **`2.66×` faster** |
+| **Time — Total** | **`39.60 s`** (199 PDFs) | `143.95 s` (195 OK) | **`3.64×` faster** |
+| **Peak RSS — Mean** | **`15.32 MiB`** | `14.58 MiB` | `+0.74 MiB` |
+| **Peak RSS — Median** | **`12.20 MiB`** | `12.16 MiB` | **`0.98×` (lower on `102/195`)** |
+| **Peak RSS — p95** | **`24.51 MiB`** | `23.29 MiB` | `+1.22 MiB` |
+| **Peak RSS — Max** | **`83.10 MiB`** | `102.69 MiB` | **`19.6 MiB` lower max** |
+| **Peak Commit — Mean** | **`13.85 MiB`** | `43.02 MiB` | **`3.11×` lower** |
+| **Peak Commit — Median** | **`10.65 MiB`** | `40.45 MiB` | **`3.80×` lower** |
+
+- **Faster head-to-head:** **`190 / 195` (`97.4%`)** common OK PDFs (median ratio `0.19×`).
+- **Lower Peak RSS head-to-head:** **`102 / 195` (`52.3%`)** common OK PDFs (median ratio `0.98×`).
+- **Visual fidelity (`v0.21.0`, `198 / 199` compared):** Mean MAE **`3.82 / 255`**, Median MAE **`2.84 / 255`**, Median match (`≤8/ch`) **`94.73%`**, `GOOD (≤5)` **`144 / 198` (`72.7%`)**, `HIGH (>15)` **`4 / 198`** (after `test_4846.pdf` CFF fix).
 
 ---
 

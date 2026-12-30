@@ -46,6 +46,19 @@ jobs:
         run: |
           blood build pageblood_web.pb_render_page_into --target wasm32-unknown-unknown --emit cdylib -o ../docs/pageblood.wasm
 
+      - name: Write WASM build metadata
+        run: |
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cat > docs/build-info.json <<EOF
+          {
+            "commit": "${GITHUB_SHA}",
+            "short_commit": "${short_sha}",
+            "blood_version": "${BLOOD_VERSION}",
+            "built_at": "${built_at}"
+          }
+          EOF
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

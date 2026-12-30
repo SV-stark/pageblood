@@ -4,8 +4,34 @@ All notable changes to `pageblood` are documented in this file.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-30
+
+### Added
+- **GitHub Pages WASM commit badge (`.github/workflows/pages.yml`, `docs/index.html`):** Emits `docs/build-info.json` (`commit`, `short_commit`, `blood_version`, `built_at`) on deploy and displays a clickable `wasm @ <short_sha>` link in the viewer header pointing to the exact GitHub commit.
+- **`/ColorSpace` resource loading & `/Separation` spot color evaluation (`raster.blood`):** Added `load_colorspaces_from_dict`, `eval_separation_or_gray_color`, `cs`/`CS` operator handlers, `q`/`Q` color-space stack save/restore, and 1-arg `/Separation` tint transform evaluation in both `scn`/`sc` and `SCN`/`SC` (`aea33b1`). Improved 12 MuPDF corpus PDFs including `test_3806.pdf` (`10.08 → 4.71`), `test_2791_content.pdf` (`9.51 → 4.35`), `test_3357.pdf` (`5.11 → 2.62`), `test_4466.pdf` (`18.66 → 16.40`), `github_sample.pdf` (`11.75 → 9.75`), and `test2238.pdf` (`2.29 → 0.45`).
+- **Hardening caps for `/ObjStm` & deflate (`syntax.blood`):** Added explicit `MAX_OBJSTM_SIZE` (`16 MiB`), `MAX_TOTAL_OBJSTM_SLOTS` (`65_536`), `MAX_DEFLATE_BLOCKS` (`1_000_000`), and `index >= n_objs` bounds check inside `get_object_depth` (`c0398be`).
+
+### Fixed
+- **Full-resolution `image.jpeg_decode_with` (`scale: 8`) & scaled DCT decode (`decode_img.blood`, `raster.blood`):** Fixed the `scale: 1` (1/8th DC-only) bug by switching to `image.jpeg_decode_with(..., JpegOptions { scale: 8, conversion: .Pillow })` for all non-CMYK JPEGs (`aea33b1`), dropping `test_4263.pdf` **`MAE 18.00 → 3.08 / 255`** (`25.63% → 90.57%` match) and `test_4147.pdf` **`2,491 → 339 ms`**. Added `decode_jpeg_scaled` (`1|2|4|8` eighths via `image.probe`) and tightened `cache.images` to `64 × 500k px` (`c872a8d`), cutting `test_5001.pdf` Peak RSS **`171.4 → 94.4 MiB`** and `test_4147.pdf` **`237.9 ms` / `25.7 MiB`**.
+- **CFF `uniXXXX` & legacy Adobe Cyrillic `afii10xxx` glyph lookup (`cff.blood`, `raster.blood`):** Added `cff_find_string_sid`, `cff_cp_to_uni_name`, and `cff_cp_to_afii_name` (exact AGL `afii10017..10097`, handling `Ё = afii10023` and `ё = afii10071`) as fallbacks when `cff_ascii_to_sid` returns `None` (`aeb9013`). Fixes `test_4846.pdf` (**`MAE 16.83 → 3.65 / 255`**, `-78.3%`).
+- **`FunctionType 3` `/Encode` & 1-component K-only `/DeviceN` (`shading.blood`, `colorspace.blood`):** Honored per-segment `/Encode [e0 e1]` in stitching functions and added `[/Black] /DeviceCMYK` mapping (`3e1ab23`: `test_4466.pdf` **`MAE 18.66 → 17.10`**).
+
+### Performance
+- **Streaming content-stream execution & adaptive Beziers (`content.blood`, `raster.blood`):** Added `next_content_op` reusing a single `args: Vec<PdfObj>` buffer (eliminating eager `parse_content_ops` materialization of 396k ops on `test_3806.pdf`), static `fast_op_name` literals for 1/2/3-byte operators, cached `dev_mat = mat_mul(gs.ctm, viewport)` across path ops, and adaptive `push_cubic` subdivision (`1/2/4/8/10` steps) (`9137886`, `7524dd9`). Cut `test_3806.pdf` Peak RSS **`192.8 → 68.2 MiB`** (**`-65%`**, `34 MiB` lower than `mutool 1.28.5`!).
+- **Image, Huffman, CCITT & JBIG2 decoders (`decode_img.blood`, `jbig2_jpx.blood`, `raster.blood`):** Zero-alloc separable butterfly `idct_8x8` + hoisted `idct_tmp`, 8-bit Huffman LUT (`br_peek8` + canonical `min_code`/`max_code`/`val_ptr`), 32-bit `br_peek` + single-peek `decode_ccitt_g4` + 8-pixel byte packing (`test_4224.pdf` **`1,178 → 132 ms`**, `9.0×` faster), rolling shift-register JBIG2 `template == 0` context (`test_3863.pdf` **`1,041 → 501 ms`**, `2.08×` faster), and single-match `sample_image_bilinear` (`aea33b1`).
+- **Zero-copy lexer & Flate/PNG predictor optimizations (`syntax.blood`):** `priv const CHAR_CLASS: [u8; 256]` + `@inline(always)` predicates, `std.enc.HEX_VALUES`, `std.bytes.find_byte2` / `find_byte`, fast unescaped `parse_name` & `parse_literal_string` (`92a6646`), `decode_flate` `size_hint` heuristic, and hoisted per-row `apply_png_predictor` (`aea33b1`: `test_3594.pdf` **`1,288 → 656 ms`**, `0.37×` of `mutool`).
+
 ### Changed
-- **Blood `0.0.27` & CI upgrades:** Updated `package.lock` dependencies (`brotli`, `color`, `image`, `regex`, `xml`) to `refs/tags/v0.0.27` (`635fdfc3b31d`), bumped `BLOOD_VERSION` to `0.0.27` across all 4 GitHub Actions workflows, replaced the broken `anomalyco/blood@main` action in `visual-diff.yml` with the release tarball installer, and bumped `actions/checkout` from `v4` to `v5` for native Node.js 24 support (`f58461f`, `4a71a1d`, `70e7a08`).
+- **Blood `0.0.27` & CI upgrades:** Updated `package.lock` dependencies (`brotli`, `color`, `image`, `regex`, `xml`) to `refs/tags/v0.0.27` (`635fdfc3b31d`), bumped `BLOOD_VERSION` to `0.0.27` across all 4 GitHub Actions workflows, replaced the broken `anomalyco/blood@main` action in `visual-diff.yml` with the release tarball installer, and bumped `actions/checkout` from `v4` to `v5` for native Node.js 24 support (`f58461f`, `4a71a1d`, `70e7a08`, `4aa0e2d`).
+
+### Verified (Blood `0.0.27`)
+- **Full-corpus speed & RAM vs `mutool.exe 1.28.5` (`199` PDFs, `72 DPI`, Win32 `GetProcessMemoryInfo`):**
+  - **Binary size:** **`1.59 MiB`** vs `44.32 MiB` (**`27.8×` smaller**) · **OK:** **`199 / 199`** vs `195 / 199`
+  - **Time:** Mean **`199.0 ms`** vs `738.2 ms` (**`3.71×` faster**), Median **`129.8 ms`** vs `651.8 ms` (**`5.02×` faster**), p95 **`590.7 ms`**, Max **`1,773.7 ms`** vs `4,724.2 ms`, Total **`39.60 s`** vs `143.95 s` (**faster on `190 / 195` PDFs**)
+  - **Peak RSS:** Mean **`15.32 MiB`** vs `14.58 MiB`, Median **`12.20 MiB`** vs `12.16 MiB` (**`0.98×`**, lower on **`102 / 195` PDFs**), Max **`83.10 MiB`** vs `102.69 MiB` (**`19.6 MiB` lower max**)
+  - **Peak Commit:** Mean **`13.85 MiB`** vs `43.02 MiB` (**`3.11×` lower**), Median **`10.65 MiB`** vs `40.45 MiB` (**`3.80×` lower**)
+- **MuPDF visual fidelity (`198 / 199` compared, `0` `pageblood` errors/timeouts):** Mean MAE **`3.82 / 255`**, Median MAE **`2.84 / 255`**, Median match (`≤8/ch`) **`94.73%`**, `GOOD (≤5)` **`144 / 198` (`72.7%`)**, `HIGH (>15)` **`4 / 198`** (after `test_4846.pdf` CFF fix).
+- **pdf.js corpus (`1,134` PDFs, `72 DPI`, `10 s` timeout):** **`1,112 / 1,134 PASS (98.1%)`**, `19` `PDF_ERROR`, `3` `TIMEOUT`, **`0` `CRASH`**.
 
 ## [0.20.0] - 2026-12-30
 
