@@ -68,6 +68,53 @@ pub struct PdfOp {
     pub args: Vec<PdfObj>,
 }
 
+// Streaming content-stream parser: reads the next operator and its operands into the reused `args` buffer,
+// avoiding materializing all PdfOps in RAM on multi-megabyte streams.
+pub fn next_content_op(data: [u8], pos: u64, mut args: Vec<PdfObj>) -> Option<(str, u64)> {
+    while args.len() > 0 {
+        let _ = try { args.pop()?; () } catch { std.NotFound { .. } => break }
+    }
+    let p = pos
+    let n = data.len()
+    loop {
+        p = skip_ws_comments(data, p)
+        if p >= n { return Option.None }
+        let b = data[p]
+        if b == 47 || b == 40 || b == 60 || b == 91 || is_digit(b) || b == 43 || b == 45 || b == 46 {
+            let res: Option<(PdfObj, u64)> = try { Option.Some(parse_obj(data, p, 0)?) } catch { PdfError { .. } => Option.None }
+            match res {
+                Option.Some((obj, np)) => {
+                    args.push(obj)
+                    p = np
+                },
+                Option.None => {
+                    p = p + 1
+                },
+            }
+        } else {
+            let start = p
+            while p < n && is_regular(data[p]) {
+                p = p + 1
+            }
+            if p == start {
+                p = p + 1
+            } else {
+                let op_name = bytes_to_ascii(data[start..p])
+                if op_name == "true" {
+                    args.push(PdfObj.Bool(true))
+                } else if op_name == "false" {
+                    args.push(PdfObj.Bool(false))
+                } else if op_name == "null" {
+                    args.push(PdfObj.Null)
+                } else {
+                    return Option.Some((op_name, p))
+                }
+            }
+        }
+    }
+    Option.None
+}
+
 pub fn parse_content_ops(data: [u8]) -> Vec<PdfOp> {
     let ops: Vec<PdfOp> = []
     let args: Vec<PdfObj> = []

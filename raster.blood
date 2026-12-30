@@ -3141,14 +3141,31 @@ fn execute_xobject(
 }
 
 fn push_cubic(mut path: Vec<Seg>, m: Mat, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
-    let (px, py) = mat_apply(m, x0, y0)
+    let (p0x, p0y) = mat_apply(m, x0, y0)
+    let (p1x, p1y) = mat_apply(m, x1, y1)
+    let (p2x, p2y) = mat_apply(m, x2, y2)
+    let (p3x, p3y) = mat_apply(m, x3, y3)
+    // Adaptive flatness based on transformed control-polygon span (px)
+    let dx1 = (p1x - p0x).abs() + (p1y - p0y).abs()
+    let dx2 = (p2x - p1x).abs() + (p2y - p1y).abs()
+    let dx3 = (p3x - p2x).abs() + (p3y - p2y).abs()
+    let span = dx1 + dx2 + dx3
+    if span < 1.5 {
+        path.push(Seg { x0: p0x, y0: p0y, x1: p3x, y1: p3y })
+        return ()
+    }
+    let steps: u64 = if span < 4.0 { 2 } else if span < 12.0 { 4 } else if span < 36.0 { 8 } else { 10 }
+    let inv = 1.0 / steps.to_f64()
+    let px = p0x
+    let py = p0y
     let step: u64 = 1
-    while step <= 10 {
-        let t = step.to_f64() / 10.0
+    while step <= steps {
+        let t = step.to_f64() * inv
         let u = 1.0 - t
-        let bx = u*u*u*x0 + 3.0*u*u*t*x1 + 3.0*u*t*t*x2 + t*t*t*x3
-        let by = u*u*u*y0 + 3.0*u*u*t*y1 + 3.0*u*t*t*y2 + t*t*t*y3
-        let (qx, qy) = mat_apply(m, bx, by)
+        let uu = u * u
+        let tt = t * t
+        let qx = uu * u * p0x + 3.0 * uu * t * p1x + 3.0 * u * tt * p2x + tt * t * p3x
+        let qy = uu * u * p0y + 3.0 * uu * t * p1y + 3.0 * u * tt * p2y + tt * t * p3y
         path.push(Seg { x0: px, y0: py, x1: qx, y1: qy })
         px = qx
         py = qy
@@ -3171,8 +3188,9 @@ fn execute_content_stream(
     viewport: Mat,
     depth: u64,
 ) fails { PdfError } {
-    let ops = parse_content_ops(content)
     let stack: Vec<GState> = []
+    let args: Vec<PdfObj> = Vec.with_capacity<PdfObj>(16)
+    let op_pos: u64 = 0
     let gs = init_gs.clone()
     let path: Vec<Seg> = []
     let is_simple_rect = false
@@ -3210,11 +3228,12 @@ fn execute_content_stream(
     let tm = mat_identity()
     let tlm = mat_identity()
 
-    let oi: u64 = 0
-    while oi < ops.len() {
-        let op = ops[oi]
-        let nm = op.name
-        let args = op.args
+    loop {
+        let (nm, next_pos) = match next_content_op(content, op_pos, mut args) {
+            Option.Some(pair) => pair,
+            Option.None => break,
+        }
+        op_pos = next_pos
         if nm == "q" {
             stack.push(gs.clone())
             pat_stack_cell.push(active_pat_cell.clone())
@@ -3990,7 +4009,6 @@ fn execute_content_stream(
                 }
             }
         }
-        oi = oi + 1
     }
     match (active_clip_mask, active_clip_saved) {
         (Option.Some(cm), Option.Some(sv)) => apply_clip_mask_restore_at(mut pm, sv, cm, active_clip_ox, active_clip_oy),
