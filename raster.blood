@@ -224,6 +224,64 @@ fn fill_rect_bm(mut pm: Pixmap, rx0: f64, ry0: f64, rx1: f64, ry1: f64, col: Col
     }
 }
 
+fn load_colorspaces_from_dict(doc: PdfDoc, dict: [DictEntry]) -> Vec<XObjEntry> fails { PdfError } {
+    let cs_list: Vec<XObjEntry> = []
+    match page_get_inherited(doc, dict, "Resources")? {
+        Option.None => return cs_list,
+        Option.Some(ro) => {
+            match resolve(doc, ro)? {
+                PdfObj.Dict(rd) => {
+                    match dict_get(rd, "ColorSpace") {
+                        Option.Some(cso) => {
+                            match resolve(doc, cso.clone())? {
+                                PdfObj.Dict(cd) => {
+                                    let ci: u64 = 0
+                                    while ci < cd.len() {
+                                        cs_list.push(XObjEntry {
+                                            name: cd[ci].key.clone(),
+                                            obj_ref: cd[ci].val.clone(),
+                                        })
+                                        ci = ci + 1
+                                    }
+                                },
+                                _ => (),
+                            }
+                        },
+                        Option.None => (),
+                    }
+                },
+                _ => (),
+            }
+        },
+    }
+    cs_list
+}
+
+fn eval_separation_or_gray_color(doc: PdfDoc, cso: PdfObj, tint: f64) -> Color {
+    let fallback = Color { r: tint, g: tint, b: tint }
+    let res = try { resolve(doc, cso)? } catch { PdfError { .. } => return fallback }
+    match res {
+        PdfObj.Array(arr) => {
+            if arr.len() >= 4 {
+                match arr[0] {
+                    PdfObj.Name(kind) => {
+                        if kind == "Separation" {
+                            let alt_cs = try { parse_colorspace(doc, arr[2].clone())? } catch { PdfError { .. } => return fallback }
+                            let comps = try { eval_pdf_function(doc, arr[3].clone(), tint)? } catch { PdfError { .. } => return fallback }
+                            if comps.len() > 0 {
+                                return cs_eval_color(alt_cs, comps)
+                            }
+                        }
+                    },
+                    _ => (),
+                }
+            }
+            fallback
+        },
+        _ => fallback,
+    }
+}
+
 fn load_shadings_from_dict(doc: PdfDoc, dict: [DictEntry]) -> Vec<XObjEntry> fails { PdfError } {
     let shadings: Vec<XObjEntry> = []
     match page_get_inherited(doc, dict, "Resources")? {
@@ -1779,7 +1837,7 @@ pub fn render_type3_charproc(
                 },
                 _ => (),
             }
-            execute_content_stream(doc, mut pm, bytes, tgs, [], [], [], [], [], mut cache, viewport, 1)?
+            execute_content_stream(doc, mut pm, bytes, tgs, [], [], [], [], [], [], mut cache, viewport, 1)?
             true
         },
         Option.None => false,
@@ -1843,33 +1901,55 @@ pub fn has_type3_charproc(doc: PdfDoc, font_dict: [DictEntry], glyph_name: str) 
 }
 
 fn sample_image_bilinear(img: DecodedImage, fx: f64, fy: f64) -> (f64, f64, f64, f64) {
+    let w = img.width
+    let h = img.height
+    if w == 0 || h == 0 { return (1.0, 1.0, 1.0, 1.0) }
+    let x0 = fx.to_u64()
+    if x0 >= w { x0 = w - 1 }
+    let y0 = fy.to_u64()
+    if y0 >= h { y0 = h - 1 }
+    let x1 = if x0 + 1 < w { x0 + 1 } else { x0 }
+    let y1 = if y0 + 1 < h { y0 + 1 } else { y0 }
+    let tx = fx - x0.to_f64()
+    let ty = fy - y0.to_f64()
+    let otx = 1.0 - tx
+    let oty = 1.0 - ty
+    let w00 = otx * oty
+    let w10 = tx * oty
+    let w01 = otx * ty
+    let w11 = tx * ty
+    let inv255 = 0.00392156862745098
     match img.data {
-        ImgData.Mono1Bit(_) => {
-            let sx = fx.to_u64()
-            let sy = fy.to_u64()
-            return img_sample_rgb(img, sx, sy)
+        ImgData.Rgb8(buf) => {
+            let row0 = y0 * w
+            let row1 = y1 * w
+            let i00 = (row0 + x0) * 3
+            let i10 = (row0 + x1) * 3
+            let i01 = (row1 + x0) * 3
+            let i11 = (row1 + x1) * 3
+            if i11 + 2 < buf.len() && i00 + 2 < buf.len() {
+                let r = (buf[i00].to_f64() * w00 + buf[i10].to_f64() * w10 + buf[i01].to_f64() * w01 + buf[i11].to_f64() * w11) * inv255
+                let g = (buf[i00 + 1].to_f64() * w00 + buf[i10 + 1].to_f64() * w10 + buf[i01 + 1].to_f64() * w01 + buf[i11 + 1].to_f64() * w11) * inv255
+                let b = (buf[i00 + 2].to_f64() * w00 + buf[i10 + 2].to_f64() * w10 + buf[i01 + 2].to_f64() * w01 + buf[i11 + 2].to_f64() * w11) * inv255
+                return (r, g, b, 1.0)
+            }
+            img_sample_rgb(img, x0, y0)
         },
-        _ => {
-            let x0 = fx.to_u64()
-            let y0 = fy.to_u64()
-            let x1 = if x0 + 1 < img.width { x0 + 1 } else { x0 }
-            let y1 = if y0 + 1 < img.height { y0 + 1 } else { y0 }
-            let tx = fx - x0.to_f64()
-            let ty = fy - y0.to_f64()
-            let (r00, g00, b00, a00) = img_sample_rgb(img, x0, y0)
-            let (r10, g10, b10, a10) = img_sample_rgb(img, x1, y0)
-            let (r01, g01, b01, a01) = img_sample_rgb(img, x0, y1)
-            let (r11, g11, b11, a11) = img_sample_rgb(img, x1, y1)
-            let w00 = (1.0 - tx) * (1.0 - ty)
-            let w10 = tx * (1.0 - ty)
-            let w01 = (1.0 - tx) * ty
-            let w11 = tx * ty
-            (
-                r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11,
-                g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11,
-                b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11,
-                a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11,
-            )
+        ImgData.Gray8(buf) => {
+            let row0 = y0 * w
+            let row1 = y1 * w
+            let i00 = row0 + x0
+            let i10 = row0 + x1
+            let i01 = row1 + x0
+            let i11 = row1 + x1
+            if i11 < buf.len() && i00 < buf.len() {
+                let v = (buf[i00].to_f64() * w00 + buf[i10].to_f64() * w10 + buf[i01].to_f64() * w01 + buf[i11].to_f64() * w11) * inv255
+                return (v, v, v, 1.0)
+            }
+            img_sample_rgb(img, x0, y0)
+        },
+        ImgData.Mono1Bit(_) => {
+            img_sample_rgb(img, x0, y0)
         },
     }
 }
@@ -2971,7 +3051,8 @@ fn execute_xobject(
                                 let g_gs = fgs.clone()
                                 g_gs.clip = g_clip
                                 g_gs.smask_ref = Option.None
-                                execute_content_stream(doc, mut group_pm, stream_bytes, g_gs, use_fonts, use_gs, use_xobjs, fshadings, fpatterns, mut cache, g_vp, depth + 1)?
+                                let fcolorspaces = load_colorspaces_from_dict(doc, dict)?
+                                execute_content_stream(doc, mut group_pm, stream_bytes, g_gs, use_fonts, use_gs, use_xobjs, fshadings, fpatterns, fcolorspaces, mut cache, g_vp, depth + 1)?
                                 // Render /ExtGState /SMask /G Form XObject if present for per-pixel luminosity masking
                                 let sm_pm_opt: Option<Pixmap> = match fgs.smask_ref {
                                     Option.Some(sm_obj) => {
@@ -2984,7 +3065,7 @@ fn execute_xobject(
                                                         if gbytes.len() > 0 {
                                                             let sm_pm = pixmap_white(gw, gh)
                                                             let m_gs = default_gstate(gw.to_f64(), gh.to_f64())
-                                                            let _ = try { execute_content_stream(doc, mut sm_pm, gbytes, m_gs, use_fonts, use_gs, use_xobjs, fshadings, fpatterns, mut cache, g_vp, depth + 1)?; () } catch { PdfError { .. } => () }
+                                                            let _ = try { execute_content_stream(doc, mut sm_pm, gbytes, m_gs, use_fonts, use_gs, use_xobjs, fshadings, fpatterns, fcolorspaces, mut cache, g_vp, depth + 1)?; () } catch { PdfError { .. } => () }
                                                             Option.Some(sm_pm)
                                                         } else {
                                                             Option.None
@@ -3044,7 +3125,8 @@ fn execute_xobject(
                                 }
                             }
                         } else {
-                            execute_content_stream(doc, mut pm, stream_bytes, fgs, use_fonts, use_gs, use_xobjs, fshadings, fpatterns, mut cache, viewport, depth + 1)?
+                            let fcolorspaces = load_colorspaces_from_dict(doc, dict)?
+                            execute_content_stream(doc, mut pm, stream_bytes, fgs, use_fonts, use_gs, use_xobjs, fshadings, fpatterns, fcolorspaces, mut cache, viewport, depth + 1)?
                         }
                     }
                 },
@@ -3081,6 +3163,7 @@ fn execute_content_stream(
     xobjs: [XObjEntry],
     shadings: [XObjEntry],
     patterns: [XObjEntry],
+    color_spaces: [XObjEntry],
     mut cache: GlyphCache,
     viewport: Mat,
     depth: u64,
@@ -3113,6 +3196,10 @@ fn execute_content_stream(
     let pat_stack_sh_mat: Vec<Mat> = []
     let spat_stack_cell: Vec<Option<Pixmap>> = []
     let spat_stack_info: Vec<Option<TilingPatternInfo>> = []
+    let active_fill_cs: Option<PdfObj> = Option.None
+    let active_stroke_cs: Option<PdfObj> = Option.None
+    let fill_cs_stack: Vec<Option<PdfObj>> = []
+    let stroke_cs_stack: Vec<Option<PdfObj>> = []
     let cur_x: f64 = 0.0
     let cur_y: f64 = 0.0
     let start_x: f64 = 0.0
@@ -3133,6 +3220,8 @@ fn execute_content_stream(
             pat_stack_sh_mat.push(active_pat_sh_mat)
             spat_stack_cell.push(active_stroke_pat_cell.clone())
             spat_stack_info.push(active_stroke_pat_info)
+            fill_cs_stack.push(active_fill_cs.clone())
+            stroke_cs_stack.push(active_stroke_cs.clone())
         } else if nm == "Q" {
             if stack.len() > 0 {
                 gs = stack.pop() ?? init_gs
@@ -3144,6 +3233,8 @@ fn execute_content_stream(
                 active_pat_sh_mat = pat_stack_sh_mat.pop() ?? mat_identity()
                 active_stroke_pat_cell = spat_stack_cell.pop() ?? Option.None
                 active_stroke_pat_info = spat_stack_info.pop() ?? Option.None
+                active_fill_cs = fill_cs_stack.pop() ?? Option.None
+                active_stroke_cs = stroke_cs_stack.pop() ?? Option.None
             }
             if active_clip_mask.is_some() && stack.len() < active_clip_depth {
                 match (active_clip_mask, active_clip_saved) {
@@ -3253,6 +3344,24 @@ fn execute_content_stream(
                 active_stroke_pat_cell = Option.None
                 active_stroke_pat_info = Option.None
             }
+        } else if nm == "cs" {
+            if args.len() >= 1 {
+                match args[0] {
+                    PdfObj.Name(cnm) => {
+                        active_fill_cs = find_xobj(color_spaces, cnm)
+                    },
+                    _ => (),
+                }
+            }
+        } else if nm == "CS" {
+            if args.len() >= 1 {
+                match args[0] {
+                    PdfObj.Name(cnm) => {
+                        active_stroke_cs = find_xobj(color_spaces, cnm)
+                    },
+                    _ => (),
+                }
+            }
         } else if nm == "scn" || nm == "sc" {
             let pat_name_opt: Option<str> = if args.len() >= 1 {
                 match args[args.len() - 1] {
@@ -3313,7 +3422,7 @@ fn execute_content_stream(
                                                     let pshadings = load_shadings_from_dict(doc, pdict)?
                                                     let p_gs = default_gstate(cw.to_f64(), ch.to_f64())
                                                     let p_vp = Mat { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: -pinfo.bbox_x0, f: pinfo.bbox_y1 }
-                                                    let _ = try { execute_content_stream(doc, mut cell_pm, pbytes, p_gs, pfonts, pgs, pxobjs, pshadings, [], mut cache, p_vp, depth + 1)?; () } catch { PdfError { .. } => () }
+                                                    let _ = try { execute_content_stream(doc, mut cell_pm, pbytes, p_gs, pfonts, pgs, pxobjs, pshadings, [], [], mut cache, p_vp, depth + 1)?; () } catch { PdfError { .. } => () }
                                                     active_pat_cell = Option.Some(cell_pm)
                                                     active_pat_info = Option.Some(pinfo)
                                                 }
@@ -3331,9 +3440,13 @@ fn execute_content_stream(
                 Option.None => {
                     active_pat_cell = Option.None
                     active_pat_info = Option.None
+                    active_pat_sh = Option.None
                     if args.len() == 1 {
                         let v = obj_as_f64(args[0])
-                        gs.fill = Color { r: v, g: v, b: v }
+                        gs.fill = match active_fill_cs.clone() {
+                            Option.Some(cso) => eval_separation_or_gray_color(doc, cso, v),
+                            Option.None => Color { r: v, g: v, b: v },
+                        }
                     } else if args.len() == 3 {
                         gs.fill = Color { r: obj_as_f64(args[0]), g: obj_as_f64(args[1]), b: obj_as_f64(args[2]) }
                     } else if args.len() == 4 {
@@ -3375,7 +3488,7 @@ fn execute_content_stream(
                                                     let pshadings = load_shadings_from_dict(doc, pdict)?
                                                     let p_gs = default_gstate(cw.to_f64(), ch.to_f64())
                                                     let p_vp = Mat { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: -pinfo.bbox_x0, f: pinfo.bbox_y1 }
-                                                    let _ = try { execute_content_stream(doc, mut cell_pm, pbytes, p_gs, pfonts, pgs, pxobjs, pshadings, [], mut cache, p_vp, depth + 1)?; () } catch { PdfError { .. } => () }
+                                                    let _ = try { execute_content_stream(doc, mut cell_pm, pbytes, p_gs, pfonts, pgs, pxobjs, pshadings, [], [], mut cache, p_vp, depth + 1)?; () } catch { PdfError { .. } => () }
                                                     active_stroke_pat_cell = Option.Some(cell_pm)
                                                     active_stroke_pat_info = Option.Some(pinfo)
                                                 }
@@ -3395,7 +3508,10 @@ fn execute_content_stream(
                     active_stroke_pat_info = Option.None
                     if args.len() == 1 {
                         let v = obj_as_f64(args[0])
-                        gs.stroke = Color { r: v, g: v, b: v }
+                        gs.stroke = match active_stroke_cs.clone() {
+                            Option.Some(cso) => eval_separation_or_gray_color(doc, cso, v),
+                            Option.None => Color { r: v, g: v, b: v },
+                        }
                     } else if args.len() == 3 {
                         gs.stroke = Color { r: obj_as_f64(args[0]), g: obj_as_f64(args[1]), b: obj_as_f64(args[2]) }
                     } else if args.len() == 4 {
@@ -3989,10 +4105,11 @@ fn render_page_tile_with_pages(
     let (fonts, gs_list, xobjs) = load_resources_from_dict(doc, pd)?
     let shadings = load_shadings_from_dict(doc, pd)?
     let patterns = load_patterns_from_dict(doc, pd)?
+    let color_spaces = load_colorspaces_from_dict(doc, pd)?
     let content = get_page_contents(doc, pd)?
     let cache = glyph_cache_new()
     let init_gs = default_gstate(tile_w.to_f64(), tile_h.to_f64())
-    execute_content_stream(doc, mut pm, content, init_gs, fonts, gs_list, xobjs, shadings, patterns, mut cache, viewport, 0)?
+    execute_content_stream(doc, mut pm, content, init_gs, fonts, gs_list, xobjs, shadings, patterns, color_spaces, mut cache, viewport, 0)?
     render_page_annotations(doc, mut pm, pd, init_gs, fonts, gs_list, xobjs, mut cache, viewport)?
     pm
 }

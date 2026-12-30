@@ -755,6 +755,45 @@ pub fn decode_jbig2_generic_arith(data: [u8], width: u64, height: u64, template:
                 bmp[y * stride + bx] = bmp[(y - 1) * stride + bx]
                 bx = bx + 1
             }
+        } else if template == 0 {
+            let row0_off = y * stride
+            let row1_off = if y >= 1 { (y - 1) * stride } else { 0 }
+            let row2_off = if y >= 2 { (y - 2) * stride } else { 0 }
+            let r0: u64 = 0
+            let r1: u64 = 0
+            let r2: u64 = 0
+            if y >= 1 {
+                if width > 0 { r1 = (r1 << 1) | ((bmp[row1_off].to_u64() >> 7) & 1) }
+                if width > 1 { r1 = (r1 << 1) | ((bmp[row1_off].to_u64() >> 6) & 1) }
+                if width > 2 { r1 = (r1 << 1) | ((bmp[row1_off].to_u64() >> 5) & 1) }
+            }
+            if y >= 2 {
+                if width > 0 { r2 = (r2 << 1) | ((bmp[row2_off].to_u64() >> 7) & 1) }
+                if width > 1 { r2 = (r2 << 1) | ((bmp[row2_off].to_u64() >> 6) & 1) }
+            }
+            let x: u64 = 0
+            while x < width {
+                let p1_new: u64 = 0
+                if y >= 1 && x + 3 < width {
+                    let nx1 = x + 3
+                    p1_new = (bmp[row1_off + (nx1 >> 3)].to_u64() >> (7 - (nx1 & 7))) & 1
+                }
+                let p2_new: u64 = 0
+                if y >= 2 && x + 2 < width {
+                    let nx2 = x + 2
+                    p2_new = (bmp[row2_off + (nx2 >> 3)].to_u64() >> (7 - (nx2 & 7))) & 1
+                }
+                r1 = ((r1 << 1) | p1_new) & 0x7F
+                r2 = ((r2 << 1) | p2_new) & 0x1F
+                let cx_idx = r0 | (((r1 >> 1) & 0x3F) << 4) | (r2 << 10) | ((r1 & 1) << 15)
+                let p = mq_decode_cx(mut mq, mut ctxs[cx_idx])
+                if p != 0 {
+                    let bi0 = row0_off + (x >> 3)
+                    bmp[bi0] = bmp[bi0] | (1u8 << (7 - (x & 7)).to_u8())
+                }
+                r0 = ((r0 << 1) | p.to_u64()) & 0xF
+                x = x + 1
+            }
         } else {
             let x: u64 = 0
             while x < width {

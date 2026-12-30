@@ -664,7 +664,14 @@ fn inflate_err_none(e: std.compress.deflate.Error) -> Option<Vec<u8>> {
 pub fn decode_flate(input: [u8], max_out: u64) -> Vec<u8> fails { PdfError } {
     let lim = default_parse_limits()
     let eff_max = if check_stream_limit(lim, max_out) { max_out } else { lim.max_stream_bytes }
-    let opts = std.compress.deflate.Options { max_out: eff_max, max_blocks: 1_000_000, size_hint: 0 }
+    let hint: u64 = if input.len() <= 209_715 {
+        let est = input.len() * 5
+        if est > eff_max { eff_max } else { est }
+    } else {
+        let est = input.len() * 2
+        if est > eff_max { eff_max } else { est }
+    }
+    let opts = std.compress.deflate.Options { max_out: eff_max, max_blocks: 1_000_000, size_hint: hint }
     let r: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate_zlib(input, opts)?) } catch { e => inflate_err_none(e) }
     match r {
         Option.Some(v) => return v,
@@ -709,26 +716,61 @@ pub fn apply_png_predictor(raw: [u8], columns: u64, bpp: u64) -> Vec<u8> {
         let src_base = r * stride + 1
         let dst_base = r * row_bytes
         let c: u64 = 0
-        while c < row_bytes {
-            let x = raw[src_base + c].to_i64()
-            let a = if c >= bpp { out[dst_base + c - bpp].to_i64() } else { 0 }
-            let b = if r > 0 { out[dst_base - row_bytes + c].to_i64() } else { 0 }
-            let up_left = if r > 0 && c >= bpp { out[dst_base - row_bytes + c - bpp].to_i64() } else { 0 }
-            let v: i64 = if f == 0 {
-                x
-            } else if f == 1 {
-                (x + a) & 255
-            } else if f == 2 {
-                (x + b) & 255
-            } else if f == 3 {
-                (x + ((a + b) / 2)) & 255
-            } else if f == 4 {
-                (x + paeth_predictor(a, b, up_left)) & 255
-            } else {
-                x
+        if f == 0 {
+            while c < row_bytes {
+                out.push(raw[src_base + c])
+                c = c + 1
             }
-            out.push(v.to_u8())
-            c = c + 1
+        } else if f == 1 {
+            while c < bpp && c < row_bytes {
+                out.push(raw[src_base + c])
+                c = c + 1
+            }
+            while c < row_bytes {
+                let x = raw[src_base + c].to_i64()
+                let a = out[dst_base + c - bpp].to_i64()
+                out.push(((x + a) & 255).to_u8())
+                c = c + 1
+            }
+        } else if f == 2 {
+            if r == 0 {
+                while c < row_bytes {
+                    out.push(raw[src_base + c])
+                    c = c + 1
+                }
+            } else {
+                let prev_base = dst_base - row_bytes
+                while c < row_bytes {
+                    let x = raw[src_base + c].to_i64()
+                    let b = out[prev_base + c].to_i64()
+                    out.push(((x + b) & 255).to_u8())
+                    c = c + 1
+                }
+            }
+        } else if f == 3 {
+            let prev_base = if r > 0 { dst_base - row_bytes } else { 0 }
+            while c < row_bytes {
+                let x = raw[src_base + c].to_i64()
+                let a = if c >= bpp { out[dst_base + c - bpp].to_i64() } else { 0 }
+                let b = if r > 0 { out[prev_base + c].to_i64() } else { 0 }
+                out.push(((x + ((a + b) >> 1)) & 255).to_u8())
+                c = c + 1
+            }
+        } else if f == 4 {
+            let prev_base = if r > 0 { dst_base - row_bytes } else { 0 }
+            while c < row_bytes {
+                let x = raw[src_base + c].to_i64()
+                let a = if c >= bpp { out[dst_base + c - bpp].to_i64() } else { 0 }
+                let b = if r > 0 { out[prev_base + c].to_i64() } else { 0 }
+                let up_left = if r > 0 && c >= bpp { out[prev_base + c - bpp].to_i64() } else { 0 }
+                out.push(((x + paeth_predictor(a, b, up_left)) & 255).to_u8())
+                c = c + 1
+            }
+        } else {
+            while c < row_bytes {
+                out.push(raw[src_base + c])
+                c = c + 1
+            }
         }
         r = r + 1
     }

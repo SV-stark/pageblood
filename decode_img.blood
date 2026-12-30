@@ -57,22 +57,44 @@ struct BitReader {
     bit_pos: u64,
 }
 
+fn br_peek8(br: BitReader) -> u64 {
+    let p = br.pos
+    let n = br.data.len()
+    if p >= n { return 0 }
+    let bp = br.bit_pos
+    let b0 = br.data[p].to_u64()
+    if bp == 0 { return b0 }
+    let b1: u64 = if p + 1 < n { br.data[p + 1].to_u64() } else { 0 }
+    (((b0 << 8) | b1) >> (8 - bp)) & 255
+}
+
 fn br_peek(br: BitReader, n: u64) -> i64 {
     if n == 0 { return 0 }
-    let val: i64 = 0
     let p = br.pos
+    let len = br.data.len()
     let bp = br.bit_pos
+    if n <= 24 && p + 4 <= len {
+        let w: u64 = (br.data[p].to_u64() << 24)
+            | (br.data[p + 1].to_u64() << 16)
+            | (br.data[p + 2].to_u64() << 8)
+            | br.data[p + 3].to_u64()
+        let shifted = w << bp
+        return ((shifted & 0xFFFFFFFFu64) >> (32 - n)).to_i64()
+    }
+    let val: i64 = 0
+    let cur_p = p
+    let cur_bp = bp
     let i: u64 = 0
     while i < n {
-        if p >= br.data.len() {
+        if cur_p >= len {
             val = val << 1
         } else {
-            let bit = (br.data[p] >> (7 - bp).to_u8()) & 1
+            let bit = (br.data[cur_p] >> (7 - cur_bp).to_u8()) & 1
             val = (val << 1) | bit.to_i64()
-            bp = bp + 1
-            if bp == 8 {
-                bp = 0
-                p = p + 1
+            cur_bp = cur_bp + 1
+            if cur_bp == 8 {
+                cur_bp = 0
+                cur_p = cur_p + 1
             }
         }
         i = i + 1
@@ -429,7 +451,8 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
             }
             let b2 = if b1 < width { find_changing(ref_line, width, b1 + 1, color) } else { width }
 
-            if br_peek(br, 1) == 1 {
+            let p7 = br_peek(br, 7)
+            if (p7 >> 6) == 1 {
                 // V(0)
                 br_advance(mut br, 1)
                 let a1 = b1
@@ -438,7 +461,7 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
                 while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
                 a0 = a1.to_i64()
                 color = opp
-            } else if br_peek(br, 3) == 3 {
+            } else if (p7 >> 4) == 3 {
                 // VR(1)
                 br_advance(mut br, 3)
                 let a1 = if b1 + 1 < width { b1 + 1 } else { width }
@@ -447,7 +470,7 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
                 while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
                 a0 = a1.to_i64()
                 color = opp
-            } else if br_peek(br, 3) == 2 {
+            } else if (p7 >> 4) == 2 {
                 // VL(1)
                 br_advance(mut br, 3)
                 let a1: u64 = if b1 > 0 { b1 - 1 } else { 0 }
@@ -456,7 +479,7 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
                 while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
                 a0 = a1.to_i64()
                 color = opp
-            } else if br_peek(br, 3) == 1 {
+            } else if (p7 >> 4) == 1 {
                 // Horizontal mode: 001 + run(a0a1) + run(a1a2)
                 br_advance(mut br, 3)
                 let r1 = ccitt_read_run(mut br, color == 0)
@@ -471,14 +494,14 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
                 let x2 = a1
                 while x2 < a2 && x2 < width { cur_line[x2] = opp; x2 = x2 + 1 }
                 a0 = a2.to_i64()
-            } else if br_peek(br, 4) == 1 {
+            } else if (p7 >> 3) == 1 {
                 // Pass mode: 0001
                 br_advance(mut br, 4)
                 let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
                 let x = fill_s
                 while x < b2 && x < width { cur_line[x] = color; x = x + 1 }
                 a0 = b2.to_i64()
-            } else if br_peek(br, 6) == 3 {
+            } else if (p7 >> 1) == 3 {
                 // VR(2)
                 br_advance(mut br, 6)
                 let a1 = if b1 + 2 < width { b1 + 2 } else { width }
@@ -487,7 +510,7 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
                 while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
                 a0 = a1.to_i64()
                 color = opp
-            } else if br_peek(br, 6) == 2 {
+            } else if (p7 >> 1) == 2 {
                 // VL(2)
                 br_advance(mut br, 6)
                 let a1: u64 = if b1 >= 2 { b1 - 2 } else { 0 }
@@ -496,7 +519,7 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
                 while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
                 a0 = a1.to_i64()
                 color = opp
-            } else if br_peek(br, 7) == 3 {
+            } else if p7 == 3 {
                 // VR(3)
                 br_advance(mut br, 7)
                 let a1 = if b1 + 3 < width { b1 + 3 } else { width }
@@ -505,7 +528,7 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
                 while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
                 a0 = a1.to_i64()
                 color = opp
-            } else if br_peek(br, 7) == 2 {
+            } else if p7 == 2 {
                 // VL(3)
                 br_advance(mut br, 7)
                 let a1: u64 = if b1 >= 3 { b1 - 3 } else { 0 }
@@ -518,19 +541,44 @@ pub fn decode_ccitt_g4(input: [u8], width: u64, height: u64, black_is_1: bool) -
                 break
             }
         }
-        // Pack 1-bit row into output (MSB first, 1 = black)
+        // Pack 1-bit row into output (MSB first, 1 = black) 8 pixels at a time
         let row_off = y * stride
         let px: u64 = 0
-        while px < width {
-            let v = if black_is_1 { cur_line[px] } else { cur_line[px] }
-            if v != 0 {
-                let bi = row_off + (px >> 3)
-                packed[bi] = packed[bi] | (1u8 << (7 - (px & 7)).to_u8())
-            }
-            ref_line[px] = cur_line[px]
-            cur_line[px] = 0
-            px = px + 1
+        let byte_i: u64 = 0
+        while px + 8 <= width {
+            let b: u8 = (if cur_line[px] != 0 { 128u8 } else { 0u8 })
+                | (if cur_line[px + 1] != 0 { 64u8 } else { 0u8 })
+                | (if cur_line[px + 2] != 0 { 32u8 } else { 0u8 })
+                | (if cur_line[px + 3] != 0 { 16u8 } else { 0u8 })
+                | (if cur_line[px + 4] != 0 { 8u8 } else { 0u8 })
+                | (if cur_line[px + 5] != 0 { 4u8 } else { 0u8 })
+                | (if cur_line[px + 6] != 0 { 2u8 } else { 0u8 })
+                | (if cur_line[px + 7] != 0 { 1u8 } else { 0u8 })
+            packed[row_off + byte_i] = b
+            ref_line[px] = cur_line[px]; cur_line[px] = 0
+            ref_line[px + 1] = cur_line[px + 1]; cur_line[px + 1] = 0
+            ref_line[px + 2] = cur_line[px + 2]; cur_line[px + 2] = 0
+            ref_line[px + 3] = cur_line[px + 3]; cur_line[px + 3] = 0
+            ref_line[px + 4] = cur_line[px + 4]; cur_line[px + 4] = 0
+            ref_line[px + 5] = cur_line[px + 5]; cur_line[px + 5] = 0
+            ref_line[px + 6] = cur_line[px + 6]; cur_line[px + 6] = 0
+            ref_line[px + 7] = cur_line[px + 7]; cur_line[px + 7] = 0
+            px = px + 8
+            byte_i = byte_i + 1
         }
+        if px < width {
+            let b: u8 = 0
+            while px < width {
+                if cur_line[px] != 0 {
+                    b = b | (1u8 << (7 - (px & 7)).to_u8())
+                }
+                ref_line[px] = cur_line[px]
+                cur_line[px] = 0
+                px = px + 1
+            }
+            packed[row_off + byte_i] = b
+        }
+        let _ = black_is_1
         y = y + 1
     }
     DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(packed) }
@@ -672,10 +720,24 @@ struct JpegHuff {
     codes: Vec<i64>,
     vals: Vec<u8>,
     lens: Vec<u8>,
+    fast_val: Vec<i64>,
+    fast_len: Vec<u8>,
+    min_code: Vec<i64>,
+    max_code: Vec<i64>,
+    val_ptr: Vec<u64>,
 }
 
 fn empty_huff() -> JpegHuff {
-    JpegHuff { codes: [], vals: [], lens: [] }
+    let fv: Vec<i64> = Vec.with_capacity<i64>(256)
+    let fl: Vec<u8> = Vec.with_capacity<u8>(256)
+    let i: u64 = 0
+    while i < 256 { fv.push(-1); fl.push(0); i = i + 1 }
+    let mnc: Vec<i64> = Vec.with_capacity<i64>(17)
+    let mxc: Vec<i64> = Vec.with_capacity<i64>(17)
+    let vp: Vec<u64> = Vec.with_capacity<u64>(17)
+    let j: u64 = 0
+    while j < 17 { mnc.push(0); mxc.push(-1); vp.push(0); j = j + 1 }
+    JpegHuff { codes: [], vals: [], lens: [], fast_val: fv, fast_len: fl, min_code: mnc, max_code: mxc, val_ptr: vp }
 }
 
 @derive(Copy)
@@ -709,17 +771,26 @@ fn zigzag_idx(i: u64) -> u64 {
 }
 
 fn huff_decode(mut br: BitReader, h: JpegHuff) -> i64 {
-    let code: i64 = 0
-    let len: u8 = 1
+    let p8 = br_peek8(br)
+    let fl = h.fast_len[p8]
+    if fl > 0 {
+        br_advance(mut br, fl.to_u64())
+        return h.fast_val[p8]
+    }
+    if h.codes.len() == 0 { return -1 }
+    br_advance(mut br, 8)
+    let code: i64 = p8.to_i64()
+    let len: u64 = 9
     while len <= 16 {
         let bit = br_read_bits(mut br, 1)
         code = (code << 1) | bit
-        let i: u64 = 0
-        while i < h.codes.len() {
-            if h.lens[i] == len && h.codes[i] == code {
-                return h.vals[i].to_i64()
+        let mx = h.max_code[len]
+        if mx >= 0 && code <= mx {
+            let idx = h.val_ptr[len] + (code - h.min_code[len]).to_u64()
+            if idx < h.vals.len() {
+                return h.vals[idx].to_i64()
             }
-            i = i + 1
+            return -1
         }
         len = len + 1
     }
@@ -747,27 +818,17 @@ fn approx_cos(x: f64) -> f64 {
     1.0 - t2 / 2.0 + t2 * t2 / 24.0 - t2 * t2 * t2 / 720.0 + t2 * t2 * t2 * t2 / 40320.0
 }
 
-// Fast separable 8x8 IDCT using exact precomputed cosine weights and zero-row/col skip.
-// Eliminates 1,024 scalar approx_cos() calls per JPEG block.
-fn idct_cos(x: u64, u: u64) -> f64 {
-    let tbl: [f64; 64] = [
-        // u=0 (scaled by 1/sqrt(2) * 0.5 = 0.35355339), u=1..7 (scaled by 0.5)
-        0.35355339, 0.49039264, 0.46193977, 0.41573481, 0.35355339, 0.27778512, 0.19134172, 0.09754516,
-        0.35355339, 0.41573481, 0.19134172,-0.09754516,-0.35355339,-0.49039264,-0.46193977,-0.27778512,
-        0.35355339, 0.27778512,-0.19134172,-0.49039264,-0.35355339, 0.09754516, 0.46193977, 0.41573481,
-        0.35355339, 0.09754516,-0.46193977,-0.27778512, 0.35355339, 0.41573481,-0.19134172,-0.49039264,
-        0.35355339,-0.09754516,-0.46193977, 0.27778512, 0.35355339,-0.41573481,-0.19134172, 0.49039264,
-        0.35355339,-0.27778512,-0.19134172, 0.49039264,-0.35355339,-0.09754516, 0.46193977,-0.41573481,
-        0.35355339,-0.41573481, 0.19134172, 0.09754516,-0.35355339, 0.49039264,-0.46193977, 0.27778512,
-        0.35355339,-0.49039264, 0.46193977,-0.41573481, 0.35355339,-0.27778512, 0.19134172,-0.09754516,
-    ]
-    tbl[x * 8 + u]
-}
+// Fast zero-allocation separable 8x8 IDCT using exact even/odd butterfly decomposition.
+// Eliminates per-block heap allocation and per-lookup cosine table materialization.
+fn idct_8x8(block: [f64], mut tmp: Vec<f64>, mut out: Vec<i64>) {
+    let c0: f64 = 0.35355339059327379 // 0.5 / sqrt(2)
+    let c2: f64 = 0.46193976625564337 // 0.5 * cos(2*pi/16)
+    let c6: f64 = 0.19134171618254492 // 0.5 * cos(6*pi/16)
+    let a1: f64 = 0.49039264020161522 // 0.5 * cos(1*pi/16)
+    let a3: f64 = 0.41573480615127262 // 0.5 * cos(3*pi/16)
+    let a5: f64 = 0.27778511650980114 // 0.5 * cos(5*pi/16)
+    let a7: f64 = 0.09754516100806417 // 0.5 * cos(7*pi/16)
 
-fn idct_8x8(block: [f64], mut out: Vec<i64>) {
-    let tmp: Vec<f64> = Vec.with_capacity<f64>(64)
-    let k: u64 = 0
-    while k < 64 { tmp.push(0.0); k = k + 1 }
     // 1D IDCT on rows (fast-path DC-only / all-zero rows common in scanned PDFs)
     let r: u64 = 0
     while r < 8 {
@@ -781,25 +842,32 @@ fn idct_8x8(block: [f64], mut out: Vec<i64>) {
         let b6 = block[base + 6]
         let b7 = block[base + 7]
         if b1 == 0.0 && b2 == 0.0 && b3 == 0.0 && b4 == 0.0 && b5 == 0.0 && b6 == 0.0 && b7 == 0.0 {
-            if b0 != 0.0 {
-                let dc = b0 * 0.35355339
-                tmp[base] = dc; tmp[base + 1] = dc; tmp[base + 2] = dc; tmp[base + 3] = dc
-                tmp[base + 4] = dc; tmp[base + 5] = dc; tmp[base + 6] = dc; tmp[base + 7] = dc
-            }
+            let dc = b0 * c0
+            tmp[base] = dc; tmp[base + 1] = dc; tmp[base + 2] = dc; tmp[base + 3] = dc
+            tmp[base + 4] = dc; tmp[base + 5] = dc; tmp[base + 6] = dc; tmp[base + 7] = dc
             r = r + 1
             continue
         }
-        let x: u64 = 0
-        while x < 8 {
-            let co = x * 8
-            tmp[base + x] =
-                b0 * idct_cos(x, 0) + b1 * idct_cos(x, 1) +
-                b2 * idct_cos(x, 2) + b3 * idct_cos(x, 3) +
-                b4 * idct_cos(x, 4) + b5 * idct_cos(x, 5) +
-                b6 * idct_cos(x, 6) + b7 * idct_cos(x, 7)
-            let _ = co
-            x = x + 1
-        }
+        let s0 = (b0 + b4) * c0
+        let s1 = (b0 - b4) * c0
+        let t2 = b2 * c6 - b6 * c2
+        let t3 = b2 * c2 + b6 * c6
+        let e0 = s0 + t3
+        let e1 = s1 + t2
+        let e2 = s1 - t2
+        let e3 = s0 - t3
+        let o0 = b1 * a1 + b3 * a3 + b5 * a5 + b7 * a7
+        let o1 = b1 * a3 - b3 * a7 - b5 * a1 - b7 * a5
+        let o2 = b1 * a5 - b3 * a1 + b5 * a7 + b7 * a3
+        let o3 = b1 * a7 - b3 * a5 + b5 * a3 - b7 * a1
+        tmp[base]     = e0 + o0
+        tmp[base + 1] = e1 + o1
+        tmp[base + 2] = e2 + o2
+        tmp[base + 3] = e3 + o3
+        tmp[base + 4] = e3 - o3
+        tmp[base + 5] = e2 - o2
+        tmp[base + 6] = e1 - o1
+        tmp[base + 7] = e0 - o0
         r = r + 1
     }
     // 1D IDCT on cols (with DC-only fast path)
@@ -814,25 +882,34 @@ fn idct_8x8(block: [f64], mut out: Vec<i64>) {
         let t6 = tmp[48 + x]
         let t7 = tmp[56 + x]
         if t1 == 0.0 && t2 == 0.0 && t3 == 0.0 && t4 == 0.0 && t5 == 0.0 && t6 == 0.0 && t7 == 0.0 {
-            let val = (t0 * 0.35355339 + 128.5).to_i64()
+            let val = (t0 * c0 + 128.5).to_i64()
             if val < 0 { val = 0 } else if val > 255 { val = 255 }
             out[x] = val; out[8 + x] = val; out[16 + x] = val; out[24 + x] = val
             out[32 + x] = val; out[40 + x] = val; out[48 + x] = val; out[56 + x] = val
             x = x + 1
             continue
         }
-        let y: u64 = 0
-        while y < 8 {
-            let sum =
-                t0 * idct_cos(y, 0) + t1 * idct_cos(y, 1) +
-                t2 * idct_cos(y, 2) + t3 * idct_cos(y, 3) +
-                t4 * idct_cos(y, 4) + t5 * idct_cos(y, 5) +
-                t6 * idct_cos(y, 6) + t7 * idct_cos(y, 7)
-            let val = (sum + 128.5).to_i64()
-            if val < 0 { val = 0 } else if val > 255 { val = 255 }
-            out[y * 8 + x] = val
-            y = y + 1
-        }
+        let s0 = (t0 + t4) * c0
+        let s1 = (t0 - t4) * c0
+        let u2 = t2 * c6 - t6 * c2
+        let u3 = t2 * c2 + t6 * c6
+        let e0 = s0 + u3
+        let e1 = s1 + u2
+        let e2 = s1 - u2
+        let e3 = s0 - u3
+        let o0 = t1 * a1 + t3 * a3 + t5 * a5 + t7 * a7
+        let o1 = t1 * a3 - t3 * a7 - t5 * a1 - t7 * a5
+        let o2 = t1 * a5 - t3 * a1 + t5 * a7 + t7 * a3
+        let o3 = t1 * a7 - t3 * a5 + t5 * a3 - t7 * a1
+
+        let v0 = (e0 + o0 + 128.5).to_i64(); if v0 < 0 { v0 = 0 } else if v0 > 255 { v0 = 255 }; out[x]      = v0
+        let v1 = (e1 + o1 + 128.5).to_i64(); if v1 < 0 { v1 = 0 } else if v1 > 255 { v1 = 255 }; out[8 + x]  = v1
+        let v2 = (e2 + o2 + 128.5).to_i64(); if v2 < 0 { v2 = 0 } else if v2 > 255 { v2 = 255 }; out[16 + x] = v2
+        let v3 = (e3 + o3 + 128.5).to_i64(); if v3 < 0 { v3 = 0 } else if v3 > 255 { v3 = 255 }; out[24 + x] = v3
+        let v4 = (e3 - o3 + 128.5).to_i64(); if v4 < 0 { v4 = 0 } else if v4 > 255 { v4 = 255 }; out[32 + x] = v4
+        let v5 = (e2 - o2 + 128.5).to_i64(); if v5 < 0 { v5 = 0 } else if v5 > 255 { v5 = 255 }; out[40 + x] = v5
+        let v6 = (e1 - o1 + 128.5).to_i64(); if v6 < 0 { v6 = 0 } else if v6 > 255 { v6 = 255 }; out[48 + x] = v6
+        let v7 = (e0 - o0 + 128.5).to_i64(); if v7 < 0 { v7 = 0 } else if v7 > 255 { v7 = 255 }; out[56 + x] = v7
         x = x + 1
     }
 }
@@ -895,14 +972,14 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     }
     let is_cmyk = jpeg_header_is_cmyk(input)
     let is_prog = jpeg_header_is_progressive(input)
-    // Fast path: official pure-Blood `image` crate for SOF2 progressive JPEGs.
-    // Baseline SOF0/SOF1 and 4-component CMYK/YCCK JPEGs use the full-resolution pure-Blood IDCT decoder
-    // to avoid `image.jpeg_decode` DC/blur artifacts on 4:2:0 baseline photos and preserve APP14 CMYK/YCCK.
-    let fast_img: Option<image.Image> = if is_cmyk || !is_prog {
+    // Fast path: official pure-Blood `image` crate (`scale: 8` = full 8/8 resolution; earlier `scale: 1` was 1/8th DC-only).
+    // Keep 4-component CMYK/YCCK on the pure-Blood path when PDF /Decode or APP14 inversion applies.
+    let _ = is_prog
+    let fast_img: Option<image.Image> = if is_cmyk {
         Option.None
     } else {
         try {
-            Option.Some(image.jpeg_decode(input, image.Caps.default(), 1)?)
+            Option.Some(image.jpeg_decode_with(input, image.Caps.default(), image.JpegOptions { scale: 8, conversion: .Pillow })?)
         } catch {
             _ => Option.None,
         }
@@ -1032,11 +1109,32 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
                 let code: i64 = 0
                 let l: u64 = 0
                 while l < 16 {
+                    let blen = l + 1
+                    let cnt = counts[l]
+                    if cnt > 0 {
+                        h.val_ptr[blen] = h.vals.len()
+                        h.min_code[blen] = code
+                        h.max_code[blen] = code + cnt.to_i64() - 1
+                    }
                     let c: u64 = 0
-                    while c < counts[l] && hp < p + mlen {
+                    while c < cnt && hp < p + mlen {
+                        let sym = input[hp]
                         h.codes.push(code)
-                        h.vals.push(input[hp])
-                        h.lens.push((l + 1).to_u8())
+                        h.vals.push(sym)
+                        h.lens.push(blen.to_u8())
+                        if blen <= 8 {
+                            let shift = 8 - blen
+                            let base_idx = (code << shift.to_i64()).to_u64()
+                            let span = 1u64 << shift
+                            let sv = sym.to_i64()
+                            let blen_u8 = blen.to_u8()
+                            let si: u64 = 0
+                            while si < span && base_idx + si < 256 {
+                                h.fast_val[base_idx + si] = sv
+                                h.fast_len[base_idx + si] = blen_u8
+                                si = si + 1
+                            }
+                        }
                         code = code + 1
                         hp = hp + 1
                         c = c + 1
@@ -1123,10 +1221,12 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
     while ri < width * height * 3 { rgb.push(255); ri = ri + 1 }
 
     let block: Vec<f64> = Vec.with_capacity<f64>(64)
+    let idct_tmp: Vec<f64> = Vec.with_capacity<f64>(64)
     let px_blk: Vec<i64> = Vec.with_capacity<i64>(64)
     let bi: u64 = 0
     while bi < 64 {
         block.push(0.0)
+        idct_tmp.push(0.0)
         px_blk.push(0)
         bi = bi + 1
     }
@@ -1187,7 +1287,7 @@ pub fn decode_jpeg(input: [u8]) -> Option<DecodedImage> {
                             block[zi] = val.to_f64() * qtabs[comps[ci].q_id][zi]
                             z = z + 1
                         }
-                        idct_8x8(block, mut px_blk)
+                        idct_8x8(block, mut idct_tmp, mut px_blk)
                         let by: u64 = 0
                         while by < 8 {
                             let bx: u64 = 0
