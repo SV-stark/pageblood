@@ -12,7 +12,7 @@
   <a href="https://github.com/pymupdf/PyMuPDF"><img src="https://img.shields.io/badge/MuPDF_corpus-100%25_(199%2F199)-c41224?style=flat&colorA=111111&colorB=c41224" alt="MuPDF Corpus"></a>
   <a href="https://github.com/Xero-Team/zpdf"><img src="https://img.shields.io/badge/zpdf_adversarial-0_crashes_(505)-c41224?style=flat&colorA=111111&colorB=c41224" alt="zpdf Adversarial Corpus"></a>
   <a href="https://github.com/SV-stark/pageblood/actions/workflows/pages.yml"><img src="https://img.shields.io/badge/WASM-512_KB-c41224?style=flat&colorA=111111&colorB=c41224" alt="WASM Size"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.26+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.26+"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.27+-c41224?style=flat&colorA=111111&colorB=c41224" alt="Blood 0.0.27+"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=c41224" alt="MIT License"></a>
 </p>
 
@@ -59,7 +59,7 @@ Bounded-memory RGBA8 tile rendering with an LRU cache. 2.7× less RAM than Sumat
 
 ### Requirements
 
-- [Blood compiler](https://github.com/anomalyco/blood) `0.0.26` or newer
+- [Blood compiler](https://github.com/anomalyco/blood) `0.0.27` or newer
 
 ### 1. Add as a dependency
 
@@ -71,7 +71,7 @@ Package {
     deps: [
         Dep {
             name: "pageblood"
-            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.19.0" }
+            source: .Git { url: "https://github.com/SV-stark/pageblood.git", tag: "v0.20.0" }
         }
     ]
 }
@@ -233,14 +233,14 @@ Tested offline with `scripts/run_corpus.py` (`72 DPI`, `10 s` per-PDF timeout, *
 
 ## Development
 
-Requires **Blood `0.0.26`+**.
+Requires **Blood `0.0.27`+**.
 
 ```sh
 blood check
 blood test --show-output
 ```
 
-The test suite (**`92` tests**, on Blood `0.0.26`) covers stream filters (incl. `BrotliDecode`), XRef repair, color spaces, ICC `curv`/`XYZ`/`mft1`/`mft2`, `color` contrast/sRGB curves, `xml` XMP metadata scanning, `regex` text search, pure-Blood LCS line diff, standard encodings, all 16 blend modes & knockout compositing, MD5/SHA/AES/RC4 cryptography & V5 permissions, CFF/Type 1 subroutines, TrueType `fpgm`/`prep`/`FDEF`/`CALL`/`SHPIX`/`DELTAP`, OpenType `GSUB` Types 1–4 & `GPOS` Types 1/2/4/6, JPX/MQ/IDWT & multi-tile EBCOT Tier-2/Tier-1 primitives, vector stroke glyphs, dashed strokes, bbox-scoped polygon clipping, `/PatternType 1` tiling, `/SMask` & explicit `/Mask` compositing, RTL/Indic script detection, text spans/chars/JSON/search/hit-testing, structured Markdown/HTML/JSON export, page extract/reorder/split/merge, RGBA8 tile caching, and end-to-end digital and scanned PDF rendering.
+The test suite (**`92` tests**, on Blood `0.0.27`) covers stream filters (incl. `BrotliDecode`), XRef repair, color spaces, ICC `curv`/`XYZ`/`mft1`/`mft2`, `color` contrast/sRGB curves, `xml` XMP metadata scanning, `regex` text search, pure-Blood LCS line diff, standard encodings, all 16 blend modes & knockout compositing, MD5/SHA/AES/RC4 cryptography & V5 permissions, CFF/Type 1 subroutines, TrueType `fpgm`/`prep`/`FDEF`/`CALL`/`SHPIX`/`DELTAP`, OpenType `GSUB` Types 1–4 & `GPOS` Types 1/2/4/6, JPX/MQ/IDWT & multi-tile EBCOT Tier-2/Tier-1 primitives, vector stroke glyphs, dashed strokes, bbox-scoped polygon clipping, `/PatternType 1` tiling, `/SMask` & explicit `/Mask` compositing, RTL/Indic script detection, text spans/chars/JSON/search/hit-testing, structured Markdown/HTML/JSON export, page extract/reorder/split/merge, RGBA8 tile caching, and end-to-end digital and scanned PDF rendering.
 
 ---
 

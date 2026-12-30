@@ -2,6 +2,11 @@
 
 All notable changes to `pageblood` are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Blood `0.0.27` & CI upgrades:** Updated `package.lock` dependencies (`brotli`, `color`, `image`, `regex`, `xml`) to `refs/tags/v0.0.27` (`635fdfc3b31d`), bumped `BLOOD_VERSION` to `0.0.27` across all 4 GitHub Actions workflows, replaced the broken `anomalyco/blood@main` action in `visual-diff.yml` with the release tarball installer, and bumped `actions/checkout` from `v4` to `v5` for native Node.js 24 support (`f58461f`, `4a71a1d`, `70e7a08`).
+
 ## [0.20.0] - 2026-12-30
 
 ### Added
