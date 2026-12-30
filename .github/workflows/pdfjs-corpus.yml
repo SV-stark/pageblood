@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 env:
-  BLOOD_VERSION: "0.0.27"
+  BLOOD_VERSION: "0.0.28"
 
 jobs:
   corpus:

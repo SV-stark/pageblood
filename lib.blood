@@ -1053,8 +1053,9 @@ test "coons patch, tiling pattern, and ICCBased eval" {
     render_coons_patch(mut pm, (0.0, 0.0), (15.0, 0.0), (0.0, 15.0), (15.0, 15.0), red, blue, red, blue, 2, 1.0, ClipRect { x0: 0.0, y0: 0.0, x1: 15.0, y1: 15.0 })
     let cell = Pixmap { width: 2, height: 2, channels: 3, rgb: [0,0,0, 255,255,255, 255,255,255, 0,0,0] }
     let info = TilingPatternInfo { paint_type: 1, tiling_type: 1, x_step: 2.0, y_step: 2.0, bbox_x0: 0.0, bbox_y0: 0.0, bbox_x1: 2.0, bbox_y1: 2.0 }
-    render_tiling_pattern_fill(mut pm, cell, info, ClipRect { x0: 0.0, y0: 0.0, x1: 8.0, y1: 8.0 }, 1.0)
-    assert pm.rgb[0] == 0 && pm.rgb[3] == 255
+    let pm_pat = pixmap_white(16, 16)
+    render_tiling_pattern_fill(mut pm_pat, cell, info, ClipRect { x0: 0.0, y0: 0.0, x1: 8.0, y1: 8.0 }, 1.0)
+    assert pm_pat.rgb[0] == 0 && pm_pat.rgb[3] == 255
     let icc1 = cs_eval_color(ColorSpace.ICCBased { n_components: 1 }, [0.5])
     assert icc1.r > 0.25 && icc1.r < 0.40
 }
