@@ -4,6 +4,27 @@ All notable changes to `pageblood` are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-31
+
+### Changed
+- **Blood `0.0.28` upgrade (`package.lock`, `.github/workflows/*.yml`, `lib.blood`):** Updated all 5 locked deps (`brotli`, `color`, `image`, `regex`, `xml`) to `refs/tags/v0.0.28` (`c3b7430d145e`), bumped `BLOOD_VERSION` to `0.0.28` across all 4 CI workflows, and isolated the tiling-pattern test onto a fresh `pixmap_white(16, 16)` (`0dd0c1c`: **`93 / 93` tests passing**).
+- **Unified `scripts/diff_mupdf.py`:** Aligned `match(<=8/ch)` to strict L∞ (`dr <= 8 && dg <= 8 && db <= 8`) matching `mupdf_diff_all.py`, removed deprecated `Image.getdata()` in favor of `get_flattened_data()`, switched to explicit `-o`/`-r`/`-p 1` CLI flags, passed `alpha=False`, and added `mu=WxH pb=WxH` dimension-mismatch reporting (`b63f809`).
+
+### Fixed
+- **Zero `pdf.js` timeouts & `MediaBox`/`CropBox` spec fixes (`raster.blood`, `shading.blood`):**
+  - Resolved indirect refs inside `MediaBox`/`CropBox` arrays, normalized inverted corners (`[0 792 612 0]`), and fell back degenerate zero boxes (`[0 0 0 0]`) to US Letter (`183c285`: fixes `boundingBox_invalid.pdf`, `issue7872.pdf`, `xfa_filled_imm1344e.pdf`).
+  - Cached decoded `/SMask` streams in `cache.images` and kept huge `1-bpc` `/SMask` streams packed as `Mono1Bit` (`3cb8214`: fixes `issue16263.pdf` `TIMEOUT → 1,224.3 ms`).
+  - Early-returned on empty shading clip rects, resolved `func_obj` once before the 256-entry LUT loop, and inlined `FunctionType 2` (`360f5d6`: fixes `bug1721218_reduced.pdf` `15.1 s → 8.4 s`).
+  - Cached parsed `FontEntry` objects by `obj_num` in `GlyphCache` (up to 64 fonts) (`a402608`: fixes `issue6961.pdf` `23.5 s → 3.4 s`).
+- **Empty `/Contents` fallback (`syntax.blood`):** Treated non-stream/non-array single `/Contents` values as empty `[]`, matching `pdf.js`, PDFium, and MuPDF (`6a38203`: `+5` `zpdf` PDFs).
+
+### Verified (Blood `0.0.28`)
+- **3-corpus benchmark vs cold PDFium (`pypdfium2`, `1,838` PDFs, `72 DPI`, `10 s` timeout):**
+  - **`mupdf` (`199`):** **`199 / 199` (`100.0%`)** (tied with PDFium), median **`114.1 ms`** / **`13.26 MiB`** vs `535.8 ms` / `32.93 MiB`.
+  - **`pdfjs` (`1,134`):** **`1,118 / 1,134` (`98.6%`)**, **`0` timeouts**, **`0` crashes** (**`+12` over PDFium's `1,106`**, which hit `3` timeouts and `1` native crash on `jpx_numcomps.pdf`; **`1,118 / 1,121` = `99.7%`** of MuPDF-renderable PDFs).
+  - **`zpdf` (`505`):** **`129 / 505`** (projected after `6a38203`, tied with PDFium's `129 / 505`, `0` crashes, `1` timeout vs `3`).
+- **Unit tests:** **`93 / 93` passing** on Blood `0.0.28`.
+
 ## [0.21.0] - 2026-12-30
 
 ### Added
