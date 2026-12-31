@@ -1253,6 +1253,7 @@ pub struct FontEntry {
     pub first_char: u64,
     pub widths: Vec<f64>,
     pub cid_widths: Map<u64, f64>,
+    pub has_gpos: bool,
 }
 
 pub struct GsEntry {
@@ -1713,6 +1714,13 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry], mut cache: GlyphCach
                                         } else {
                                             Option.None
                                         }
+                                        let has_gpos = match loaded_ttf {
+                                            Option.Some(t_ref) => {
+                                                let (_, gp) = otf_find_gsub_gpos_tables(t_ref.data)
+                                                gp.is_some()
+                                            },
+                                            Option.None => false,
+                                        }
                                         let new_fe = FontEntry {
                                             name: fname,
                                             base_font: bfont_name,
@@ -1732,6 +1740,7 @@ fn load_resources_from_dict(doc: PdfDoc, dict: [DictEntry], mut cache: GlyphCach
                                             first_char: fm_first,
                                             widths: fm_widths,
                                             cid_widths: fm_cid,
+                                            has_gpos: has_gpos,
                                         }
                                         if fref_num > 0 && cache.font_count < 64 {
                                             cache.fonts.insert(fref_num, new_fe.clone())
@@ -2491,8 +2500,7 @@ fn draw_text_bytes(
             let fsize = gs.font_size
             let hscale = gs.horiz_scale / 100.0
             let step: u64 = if fentry.is_cid { 2 } else { 1 }
-            let (_gsub_opt, gpos_opt) = otf_find_gsub_gpos_tables(ttf.data)
-            let has_gpos = gpos_opt.is_some()
+            let has_gpos = fentry.has_gpos
             let prev_gid: u64 = 0
             let have_prev_gid = false
             let i: u64 = 0

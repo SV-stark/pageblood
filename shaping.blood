@@ -614,7 +614,40 @@ fn gpos_value_record_size(vfmt: u64) -> u64 {
     sz
 }
 
-// Read OpenType GPOS LookupType 2 Format 1 (Pair Adjustment / kerning) XAdvance for (gid1, gid2).
+// Look up a glyph's class in an OpenType ClassDef table (Formats 1 and 2).
+fn otf_class_def_lookup(d: [u8], pos: u64, gid: u64) -> u64 {
+    if pos + 4 > d.len() { return 0 }
+    let fmt = otf_u16_be(d, pos)
+    if fmt == 1 {
+        if pos + 6 > d.len() { return 0 }
+        let start = otf_u16_be(d, pos + 2)
+        let cnt = otf_u16_be(d, pos + 4)
+        if gid >= start && gid < start + cnt {
+            let p = pos + 6 + (gid - start) * 2
+            if p + 2 <= d.len() { return otf_u16_be(d, p) }
+        }
+        return 0
+    } else if fmt == 2 {
+        let rc = otf_u16_be(d, pos + 2)
+        let rlim = if rc > 4096 { 4096 } else { rc }
+        let ri: u64 = 0
+        while ri < rlim {
+            let p = pos + 4 + ri * 6
+            if p + 6 > d.len() { break }
+            let lo = otf_u16_be(d, p)
+            let hi = otf_u16_be(d, p + 2)
+            if gid >= lo && gid <= hi {
+                return otf_u16_be(d, p + 4)
+            }
+            if gid < lo { break }
+            ri = ri + 1
+        }
+        return 0
+    }
+    0
+}
+
+// Read OpenType GPOS LookupType 2 Format 1 & Format 2 (Pair Adjustment / kerning) XAdvance for (gid1, gid2).
 pub fn otf_read_gpos_pair_xadv(sfnt: [u8], gid1: u64, gid2: u64) -> i64 {
     let (_, gpos) = otf_find_gsub_gpos_tables(sfnt)
     let (base, tlen) = match gpos {
@@ -675,6 +708,32 @@ pub fn otf_read_gpos_pair_xadv(sfnt: [u8], gid1: u64, gid2: u64) -> i64 {
                                 }
                             },
                             Option.None => (),
+                        }
+                    }
+                } else if st + 16 <= sfnt.len() && otf_u16_be(sfnt, st) == 2 {
+                    // PairPos Format 2 (class-based kerning, used by most modern OpenType fonts)
+                    let cov = st + otf_u16_be(sfnt, st + 2)
+                    let vf1 = otf_u16_be(sfnt, st + 4)
+                    let vf2 = otf_u16_be(sfnt, st + 6)
+                    if (vf1 & 0x0004) != 0 && otf_coverage_index(sfnt, cov, gid1).is_some() {
+                        let cd1 = st + otf_u16_be(sfnt, st + 8)
+                        let cd2 = st + otf_u16_be(sfnt, st + 10)
+                        let c1_cnt = otf_u16_be(sfnt, st + 12)
+                        let c2_cnt = otf_u16_be(sfnt, st + 14)
+                        let cls1 = otf_class_def_lookup(sfnt, cd1, gid1)
+                        let cls2 = otf_class_def_lookup(sfnt, cd2, gid2)
+                        if cls1 < c1_cnt && cls2 < c2_cnt {
+                            let vr1_sz = gpos_value_record_size(vf1)
+                            let rec_sz = vr1_sz + gpos_value_record_size(vf2)
+                            let off_xadv: u64 = 0
+                            if (vf1 & 0x0001) != 0 { off_xadv = off_xadv + 2 }
+                            if (vf1 & 0x0002) != 0 { off_xadv = off_xadv + 2 }
+                            let vp = st + 16 + (cls1 * c2_cnt + cls2) * rec_sz + off_xadv
+                            if vp + 2 <= sfnt.len() {
+                                let raw = otf_u16_be(sfnt, vp)
+                                let v = if raw >= 32768 { raw.to_i64() - 65536 } else { raw.to_i64() }
+                                if v != 0 { return v }
+                            }
                         }
                     }
                 }
