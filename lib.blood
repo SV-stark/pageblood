@@ -1057,7 +1057,7 @@ test "coons patch, tiling pattern, and ICCBased eval" {
     render_tiling_pattern_fill(mut pm_pat, cell, info, ClipRect { x0: 0.0, y0: 0.0, x1: 8.0, y1: 8.0 }, 1.0)
     assert pm_pat.rgb[0] == 0 && pm_pat.rgb[3] == 255
     let icc1 = cs_eval_color(ColorSpace.ICCBased { n_components: 1 }, [0.5])
-    assert icc1.r > 0.25 && icc1.r < 0.40
+    assert icc1.r > 0.21 && icc1.r < 0.23
 }
 
 test "annot writers, signature inspect, StructTree, and permissions" {

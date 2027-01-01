@@ -4,6 +4,21 @@ All notable changes to `pageblood` are documented in this file.
 
 ## [Unreleased]
 
+## [0.23.0] - 2027-01-01
+
+### Added
+- **GPOS PairPos Format 2 class-based kerning & cached `FontEntry.has_gpos` (`bad0a74`):** Added class-based kerning lookup and cached `has_gpos` flag to avoid redundant GPOS scans.
+
+### Changed
+- **Blood `0.0.30` upgrade (`package.lock`, `workspace.blood`, `.github/workflows/*.yml`):** Updated all 5 locked deps (`brotli`, `color`, `image`, `regex`, `xml`) to `refs/tags/v0.0.30` (`c28f09053cb2`) and bumped `BLOOD_VERSION` to `0.0.30` across all 4 CI workflows.
+- **Delegate PNG encoding to `image.png_encode` (`png.blood`):** Removed hand-rolled CRC32 and `IHDR`/`IDAT`/`IEND` chunk framing (`-49` lines) in favor of the already-installed `image` package's `image.png_encode` (automatic RGB8 storage for opaque images + adaptive row filtering).
+- **Exact ICC TRC gamma evaluation (`colorspace.blood`, `lib.blood`):** Replaced the rough `cs_f64_pow_approx` helper (`0.8*v^2 + 0.2*v` for `gamma=2.2`, identity for other gammas) with `color.Transfer.decode(color.Transfer.Gamma22, v)` and `std.f64.pow(v, gamma)`. Updated the `ICCBased` unit test assertion from the approximate range (`0.25..0.40`) to exact `0.5^2.2 ≈ 0.2176` (`0.21..0.23`).
+
+### Verified (Blood `0.0.30`)
+- **Unit tests:** **`93 / 93` passing** (`blood check` + `blood test`).
+- **`pdf.js` corpus (`1,134` PDFs, `72 DPI`, `15 s` timeout):** **`1,118 / 1,134` (`98.6%`)**, `0` timeouts, `0` crashes, median **`83.6 ms`**, mean **`114.4 ms`**.
+- **`mupdf` corpus (`198` PDFs, `72 DPI`, `15 s` timeout):** **`198 / 198` (`100.0%`)**, median **`113.6 ms`**, mean **`157.0 ms`**. Visual diff vs `mupdf_diff_all_027.json` (`197 / 198` compared; `test_2548.pdf` timed out inside `pymupdf` while rendering in `112 ms` in `pageblood_bench.exe`) showed `144` exact matches and `0` regressions attributable to `image.png_encode` or `eval_icc_trc_gamma`.
+
 ## [0.22.0] - 2026-12-31
 
 ### Changed

@@ -68,17 +68,6 @@ pub fn cs_canonical_name(cs: ColorSpace) -> str {
     }
 }
 
-fn cs_f64_pow_approx(base: f64, exp: f64) -> f64 {
-    if base <= 0.0 { return 0.0 }
-    if base >= 1.0 && exp == 1.0 { return base }
-    if exp == 2.2 {
-        let s = base * base
-        return s * 0.8 + base * 0.2
-    }
-    if exp == 3.0 { return base * base * base }
-    base
-}
-
 fn lab_inv_f(t: f64) -> f64 {
     if t >= 6.0 / 29.0 { t * t * t } else { (108.0 / 841.0) * (t - 4.0 / 29.0) }
 }
@@ -240,7 +229,9 @@ pub fn parse_colorspace(doc: PdfDoc, obj: PdfObj) -> ColorSpace fails { PdfError
 pub fn eval_icc_trc_gamma(v: f64, gamma: f64) -> f64 {
     if v <= 0.0 { return 0.0 }
     if v >= 1.0 { return 1.0 }
-    cs_f64_pow_approx(v, gamma)
+    if gamma == 1.0 { return v }
+    if gamma == 2.2 { return color.Transfer.decode(color.Transfer.Gamma22, v) }
+    std.f64.pow(v, gamma)
 }
 
 // Evaluates a 3x3 ICC color matrix (e.g. D50 XYZ -> linear sRGB).
