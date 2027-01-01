@@ -561,6 +561,18 @@ fn sort_f64(mut xs: Vec<f64>) {
     }
 }
 
+fn build_closed_fill_segs(segs: [Seg], extra: [Seg], has_open: bool, cx: f64, cy: f64, sx: f64, sy: f64) -> Vec<Seg> {
+    let out: Vec<Seg> = Vec.with_capacity<Seg>(segs.len() + extra.len() + 1)
+    let i: u64 = 0
+    while i < segs.len() { out.push(segs[i]); i = i + 1 }
+    i = 0
+    while i < extra.len() { out.push(extra[i]); i = i + 1 }
+    if has_open && (cx != sx || cy != sy) {
+        out.push(Seg { x0: cx, y0: cy, x1: sx, y1: sy })
+    }
+    out
+}
+
 fn fill_segments_aa(mut pm: Pixmap, segs: [Seg], col: Color, alpha: f64, even_odd: bool, clip: ClipRect) {
     if segs.len() == 0 || alpha <= 0.0 { return () }
     if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 { return () }
@@ -3315,6 +3327,12 @@ fn execute_content_stream(
     let cur_y: f64 = 0.0
     let start_x: f64 = 0.0
     let start_y: f64 = 0.0
+    let sp_open: bool = false
+    let sp_start_x: f64 = 0.0
+    let sp_start_y: f64 = 0.0
+    let sp_cur_x: f64 = 0.0
+    let sp_cur_y: f64 = 0.0
+    let implicit_closes: Vec<Seg> = []
     let tm = mat_identity()
     let tlm = mat_identity()
 
@@ -3635,11 +3653,20 @@ fn execute_content_stream(
             }
         } else if nm == "m" {
             if args.len() >= 2 {
+                if sp_open && (sp_cur_x != sp_start_x || sp_cur_y != sp_start_y) {
+                    implicit_closes.push(Seg { x0: sp_cur_x, y0: sp_cur_y, x1: sp_start_x, y1: sp_start_y })
+                }
                 is_simple_rect = false
                 cur_x = obj_as_f64(args[0])
                 cur_y = obj_as_f64(args[1])
                 start_x = cur_x
                 start_y = cur_y
+                let (sdx, sdy) = mat_apply(dev_mat, cur_x, cur_y)
+                sp_start_x = sdx
+                sp_start_y = sdy
+                sp_cur_x = sdx
+                sp_cur_y = sdy
+                sp_open = false
             }
         } else if nm == "l" {
             if args.len() >= 2 {
@@ -3651,6 +3678,9 @@ fn execute_content_stream(
                 path.push(Seg { x0: p0x, y0: p0y, x1: p1x, y1: p1y })
                 cur_x = nx
                 cur_y = ny
+                sp_cur_x = p1x
+                sp_cur_y = p1y
+                sp_open = true
             }
         } else if nm == "c" {
             if args.len() >= 6 {
@@ -3660,6 +3690,10 @@ fn execute_content_stream(
                 push_cubic(mut path, dev_mat, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), obj_as_f64(args[2]), obj_as_f64(args[3]), x3, y3)
                 cur_x = x3
                 cur_y = y3
+                let (edx, edy) = mat_apply(dev_mat, x3, y3)
+                sp_cur_x = edx
+                sp_cur_y = edy
+                sp_open = true
             }
         } else if nm == "v" {
             // Cubic Bezier where first control point == current point
@@ -3670,6 +3704,10 @@ fn execute_content_stream(
                 push_cubic(mut path, dev_mat, cur_x, cur_y, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), x3, y3)
                 cur_x = x3
                 cur_y = y3
+                let (edx, edy) = mat_apply(dev_mat, x3, y3)
+                sp_cur_x = edx
+                sp_cur_y = edy
+                sp_open = true
             }
         } else if nm == "y" {
             // Cubic Bezier where second control point == end point
@@ -3680,6 +3718,10 @@ fn execute_content_stream(
                 push_cubic(mut path, dev_mat, cur_x, cur_y, obj_as_f64(args[0]), obj_as_f64(args[1]), x3, y3, x3, y3)
                 cur_x = x3
                 cur_y = y3
+                let (edx, edy) = mat_apply(dev_mat, x3, y3)
+                sp_cur_x = edx
+                sp_cur_y = edy
+                sp_open = true
             }
         } else if nm == "h" {
             is_simple_rect = false
@@ -3688,8 +3730,14 @@ fn execute_content_stream(
             path.push(Seg { x0: p0x, y0: p0y, x1: p1x, y1: p1y })
             cur_x = start_x
             cur_y = start_y
+            sp_cur_x = p1x
+            sp_cur_y = p1y
+            sp_open = false
         } else if nm == "re" {
             if args.len() >= 4 {
+                if sp_open && (sp_cur_x != sp_start_x || sp_cur_y != sp_start_y) {
+                    implicit_closes.push(Seg { x0: sp_cur_x, y0: sp_cur_y, x1: sp_start_x, y1: sp_start_y })
+                }
                 let x = obj_as_f64(args[0])
                 let y = obj_as_f64(args[1])
                 let w = obj_as_f64(args[2])
@@ -3715,6 +3763,11 @@ fn execute_content_stream(
                 cur_y = y
                 start_x = x
                 start_y = y
+                sp_start_x = p0x
+                sp_start_y = p0y
+                sp_cur_x = p0x
+                sp_cur_y = p0y
+                sp_open = false
             }
         } else if nm == "W" || nm == "W*" {
             pending_clip = true
@@ -3749,13 +3802,20 @@ fn execute_content_stream(
             } else if is_simple_rect {
                 fill_rect_bm(mut pm, rect_x0, rect_y0, rect_x1, rect_y1, gs.fill, gs.fill_alpha, gs.blend_mode, gs.clip)
             } else {
-                fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, false, gs.clip)
+                if implicit_closes.len() > 0 || sp_open {
+                    let closed_fill = build_closed_fill_segs(path, implicit_closes, sp_open, sp_cur_x, sp_cur_y, sp_start_x, sp_start_y)
+                    fill_segments_aa(mut pm, closed_fill, gs.fill, gs.fill_alpha, false, gs.clip)
+                } else {
+                    fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, false, gs.clip)
+                }
             }
             if pending_clip {
                 match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
                 pending_clip = false
             }
             path.clear()
+            implicit_closes.clear()
+            sp_open = false
             is_simple_rect = false
         } else if nm == "f*" {
             if active_pat_sh.is_some() {
@@ -3787,13 +3847,20 @@ fn execute_content_stream(
             } else if is_simple_rect {
                 fill_rect_bm(mut pm, rect_x0, rect_y0, rect_x1, rect_y1, gs.fill, gs.fill_alpha, gs.blend_mode, gs.clip)
             } else {
-                fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, true, gs.clip)
+                if implicit_closes.len() > 0 || sp_open {
+                    let closed_fill = build_closed_fill_segs(path, implicit_closes, sp_open, sp_cur_x, sp_cur_y, sp_start_x, sp_start_y)
+                    fill_segments_aa(mut pm, closed_fill, gs.fill, gs.fill_alpha, true, gs.clip)
+                } else {
+                    fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, true, gs.clip)
+                }
             }
             if pending_clip {
                 match path_bbox(path) { Option.Some(bb) => gs.clip = clip_intersect(gs.clip, bb), Option.None => () }
                 pending_clip = false
             }
             path.clear()
+            implicit_closes.clear()
+            sp_open = false
             is_simple_rect = false
         } else if nm == "S" || nm == "s" {
             let m = mat_mul(gs.ctm, viewport)
@@ -3820,6 +3887,8 @@ fn execute_content_stream(
                 pending_clip = false
             }
             path.clear()
+            implicit_closes.clear()
+            sp_open = false
             is_simple_rect = false
         } else if nm == "B" || nm == "b" {
             if active_pat_sh.is_some() {
@@ -3851,7 +3920,12 @@ fn execute_content_stream(
             } else if is_simple_rect {
                 fill_rect_bm(mut pm, rect_x0, rect_y0, rect_x1, rect_y1, gs.fill, gs.fill_alpha, gs.blend_mode, gs.clip)
             } else {
-                fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, false, gs.clip)
+                if implicit_closes.len() > 0 || sp_open {
+                    let closed_fill = build_closed_fill_segs(path, implicit_closes, sp_open, sp_cur_x, sp_cur_y, sp_start_x, sp_start_y)
+                    fill_segments_aa(mut pm, closed_fill, gs.fill, gs.fill_alpha, false, gs.clip)
+                } else {
+                    fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, false, gs.clip)
+                }
             }
             let m = mat_mul(gs.ctm, viewport)
             let sx = approx_sqrt(m.a * m.a + m.b * m.b)
@@ -3870,6 +3944,8 @@ fn execute_content_stream(
                 pending_clip = false
             }
             path.clear()
+            implicit_closes.clear()
+            sp_open = false
             is_simple_rect = false
         } else if nm == "B*" || nm == "b*" {
             if active_pat_sh.is_some() {
@@ -3901,7 +3977,12 @@ fn execute_content_stream(
             } else if is_simple_rect {
                 fill_rect_bm(mut pm, rect_x0, rect_y0, rect_x1, rect_y1, gs.fill, gs.fill_alpha, gs.blend_mode, gs.clip)
             } else {
-                fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, true, gs.clip)
+                if implicit_closes.len() > 0 || sp_open {
+                    let closed_fill = build_closed_fill_segs(path, implicit_closes, sp_open, sp_cur_x, sp_cur_y, sp_start_x, sp_start_y)
+                    fill_segments_aa(mut pm, closed_fill, gs.fill, gs.fill_alpha, true, gs.clip)
+                } else {
+                    fill_segments_aa(mut pm, path, gs.fill, gs.fill_alpha, true, gs.clip)
+                }
             }
             let m = mat_mul(gs.ctm, viewport)
             let sx = approx_sqrt(m.a * m.a + m.b * m.b)
@@ -3920,6 +4001,8 @@ fn execute_content_stream(
                 pending_clip = false
             }
             path.clear()
+            implicit_closes.clear()
+            sp_open = false
             is_simple_rect = false
         } else if nm == "n" {
             if pending_clip {
@@ -3975,6 +4058,8 @@ fn execute_content_stream(
                 pending_clip_eo = false
             }
             path.clear()
+            implicit_closes.clear()
+            sp_open = false
             is_simple_rect = false
         } else if nm == "sh" {
             if args.len() >= 1 {
