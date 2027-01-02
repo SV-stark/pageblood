@@ -4,6 +4,33 @@ All notable changes to `pageblood` are documented in this file.
 
 ## [Unreleased]
 
+## [0.24.0] - 2027-01-02
+
+### Added
+- **Recursive OpenType `GSUB 5/6` & `GPOS 7/8` execution (`shaping.blood`, `lib.blood`):** Added `otf_class_def` (ClassDef Formats 1 & 2), Format 1/2/3 matchers for Context (`GSUB 5`/`GPOS 7`) and Chaining Context (`GSUB 6`/`GPOS 8`), plus depth-bounded (`<= 8`) recursive `LookupRecord` execution (`otf_apply_gsub_context`, `otf_read_gpos_context_xadv`).
+- **ICC v4 multi-tag/intent & color management (`colorspace.blood`, `lib.blood`):** Added `'para'` parametricCurveType TRC parsing (`funcType 0` & `3`), rendering-intent-aware `apply_icc_rgb_with_intent` (`A2B0`/`A2B1`/`A2B2` with `A2B0` fallback), trilinear 16-bit `mft2` CLUT interpolation, `parse_icc_b2a_tag_kind`, `parse_icc_mab_mba_kind`, `apply_icc_rgb_mab_mba` (`lutAToBType`/`lutBToAType` CLUT + 3×3 matrix + offset), `icc_chromatic_adapt_d50_to_d65` (Bradford), and `icc_apply_bpc` (ISO 18619 linear Black-Point Compensation).
+- **Full ITU-T T.4 `CCITT G3 2D` decoder (`decode_img.blood`):** Replaced the `decode_ccitt_g4` delegation stub with a real G3 2D (`K > 0`) row-tag loop (EOL sync, RTC/EOFB stop, 1D MH / 2D MR row selection).
+- **`JBIG2` halftone regions (`jbig2_jpx.blood`):** Added `decode_jbig2_halftone_region` (MMR and MQ arithmetic paths) and wired immediate halftone region segments (`seg_type == 22 / 23`) into `decode_jbig2_image`.
+- **`/Widget /FT /Btn` annotation border fallback (`raster.blood`):** Added 4-cubic Bezier circle / rectangle border rendering from `/BS /W` and `/MK /BC` when `/AP /N` sub-dictionaries lack a matching `/AS` entry (fixes `test_5055.pdf` **`MAE 21.92 → 5.28 / 255`**).
+
+### Fixed
+- **Zero `HIGH (>15)` MuPDF visual outliers (`raster.blood`):**
+  - Entered offscreen transparency group compositing when `fgs.blend_mode != Normal` (not just `fill_alpha < 0.999 || smask_ref.is_some()`), skipped backdrop copy on non-`Normal` group blend, and reset inner `g_gs` alpha/blend mode (fixes `test-3820.pdf` **`MAE 18.83 → 2.64 / 255`**, `test_4466.pdf` **`16.38 → 10.18 / 255`**).
+  - Closed unclosed `W n` clip subpaths via `build_closed_fill_segs` (eliminates horizontal scanline banding).
+  - Scaled `/PatternType 1` tiling cells and `p_vp` by the pattern `/Matrix` scale factors.
+  - Normalized `re` fast-path bounding boxes (`rect_x0 <= rect_x1`, `rect_y0 <= rect_y1`) so `/PatternType 1` & `/PatternType 2` rectangle fills actually draw under Y-flipped viewports (fixes `test_4388_BOZ1.pdf` **`MAE 15.94 → 9.40 / 255`**, `test_4388_BUL1.pdf` **`14.84 → 8.42 / 255`**).
+
+### Changed
+- **Documentation audit (`README.md`):** Updated Blood requirement (`0.0.30+`), module layout (`25` `.blood` files, added `lib.blood`, `bench_cli.blood`, `jpx_t2.blood`, `fuzz_smoke.py`), PNG encoder description (`image.png_encode`), CLI subcommands (`md`, `json`, `html`), completed roadmap items (`BrotliDecode`, page manipulation, `505` zpdf count, deep spec core), and corpus/test figures.
+
+### Verified (Blood `0.0.30`)
+- **Unit tests:** **`95 / 95` passing** (`blood check` + `blood test`, `0` failed, `0` refused).
+- **MuPDF visual diff (`198 / 199` compared, `72 DPI`; `test_2548.pdf` timed out inside `pymupdf`):** Mean MAE **`3.42 / 255`** (down from `3.82`), Median MAE **`2.83 / 255`**, Median match (`≤8/ch`) **`94.67%`**, `GOOD (≤5)` **`146 / 198` (`73.7%`)**, **`HIGH (>15)` `0 / 198`** (down from `5`).
+- **3-corpus rerun (`1,838` PDFs, `72 DPI`, `15 s` timeout, `0` regressions, `0` crashes):**
+  - **MuPDF (`199`):** **`199 / 199` (`100.0%`)**, median `132.7 ms`.
+  - **pdf.js (`1,134`):** **`1,118 / 1,134` (`98.6%`)**, `16 PDF_ERROR`, **`0` timeout**, **`0` crash**, median `102.3 ms`.
+  - **zpdf (`505`):** **`129 / 505`** (`+8` vs `zpdf_026_final.json`), `375 PDF_ERROR`, `1` timeout, **`0` crash**, median `75.2 ms`.
+
 ## [0.23.0] - 2027-01-01
 
 ### Added
