@@ -3114,7 +3114,8 @@ fn execute_xobject(
                             },
                             Option.None => (),
                         }
-                        if is_trans_group && (fgs.fill_alpha < 0.999 || fgs.smask_ref.is_some()) && pm.channels == 3 && pm.width <= 4096 && pm.height <= 4096 {
+                        let fgs_is_normal_bm = match fgs.blend_mode { BlendMode.Normal => true, _ => false }
+                        if is_trans_group && (fgs.fill_alpha < 0.999 || fgs.smask_ref.is_some() || !fgs_is_normal_bm) && pm.channels == 3 && pm.width <= 4096 && pm.height <= 4096 {
                             let gy0 = if fgs.clip.y0 > 0.0 { fgs.clip.y0.to_u64() } else { 0 }
                             let gx0 = if fgs.clip.x0 > 0.0 { fgs.clip.x0.to_u64() } else { 0 }
                             let gy1 = if fgs.clip.y1 < pm.height.to_f64() { fgs.clip.y1.to_u64() + 1 } else { pm.height }
@@ -3125,7 +3126,7 @@ fn execute_xobject(
                                 let gw = gx1 - gx0
                                 let gh = gy1 - gy0
                                 let group_pm = pixmap_white(gw, gh)
-                                if !group_isolated && !group_knockout {
+                                if !group_isolated && !group_knockout && fgs_is_normal_bm {
                                     // Non-isolated, non-knockout group: initialize backdrop from underlying page region
                                     let by: u64 = 0
                                     while by < gh {
@@ -3155,6 +3156,9 @@ fn execute_xobject(
                                 let g_gs = fgs.clone()
                                 g_gs.clip = g_clip
                                 g_gs.smask_ref = Option.None
+                                g_gs.blend_mode = BlendMode.Normal
+                                g_gs.fill_alpha = 1.0
+                                g_gs.stroke_alpha = 1.0
                                 let fcolorspaces = load_colorspaces_from_dict(doc, dict)?
                                 execute_content_stream(doc, mut group_pm, stream_bytes, g_gs, use_fonts, use_gs, use_xobjs, fshadings, fpatterns, fcolorspaces, mut cache, g_vp, depth + 1)?
                                 // Render /ExtGState /SMask /G Form XObject if present for per-pixel luminosity masking
@@ -3541,10 +3545,29 @@ fn execute_content_stream(
                                     PdfObj.Stream { dict: pdict, data_start: _, data_len: _ } => {
                                         match parse_tiling_pattern_info(pdict) {
                                             Option.Some(pinfo) => {
+                                                let pat_sx: f64 = 1.0
+                                                let pat_sy: f64 = 1.0
+                                                match dict_get(pdict, "Matrix") {
+                                                    Option.Some(PdfObj.Array(ma)) => {
+                                                        if ma.len() >= 4 {
+                                                            let m0 = obj_as_f64(ma[0])
+                                                            let m1 = obj_as_f64(ma[1])
+                                                            let m2 = obj_as_f64(ma[2])
+                                                            let m3 = obj_as_f64(ma[3])
+                                                            let sx_m = approx_sqrt(m0 * m0 + m1 * m1)
+                                                            let sy_m = approx_sqrt(m2 * m2 + m3 * m3)
+                                                            if sx_m > 0.001 { pat_sx = sx_m }
+                                                            if sy_m > 0.001 { pat_sy = sy_m }
+                                                        }
+                                                    },
+                                                    _ => (),
+                                                }
                                                 let pw_f = pinfo.bbox_x1 - pinfo.bbox_x0
                                                 let ph_f = pinfo.bbox_y1 - pinfo.bbox_y0
-                                                let cw_raw = if pw_f > 1.0 { pw_f.to_u64() } else if pinfo.x_step > 1.0 { pinfo.x_step.to_u64() } else { 8 }
-                                                let ch_raw = if ph_f > 1.0 { ph_f.to_u64() } else if pinfo.y_step > 1.0 { pinfo.y_step.to_u64() } else { 8 }
+                                                let scaled_w = (if pw_f > 0.0 { pw_f } else { pinfo.x_step }) * pat_sx
+                                                let scaled_h = (if ph_f > 0.0 { ph_f } else { pinfo.y_step }) * pat_sy
+                                                let cw_raw = if scaled_w > 1.0 { (scaled_w + 0.5).to_u64() } else { 8 }
+                                                let ch_raw = if scaled_h > 1.0 { (scaled_h + 0.5).to_u64() } else { 8 }
                                                 let cw = if cw_raw < 1 { 1 } else if cw_raw > 1024 { 1024 } else { cw_raw }
                                                 let ch = if ch_raw < 1 { 1 } else if ch_raw > 1024 { 1024 } else { ch_raw }
                                                 let pbytes: Vec<u8> = if cw * ch <= 524_288 { try { get_stream_bytes_cached(doc, mut cache, pref.clone())? } catch { PdfError { .. } => [] } } else { [] }
@@ -3553,7 +3576,16 @@ fn execute_content_stream(
                                                     let (pfonts, pgs, pxobjs) = load_resources_from_dict(doc, pdict, mut cache)?
                                                     let pshadings = load_shadings_from_dict(doc, pdict)?
                                                     let p_gs = default_gstate(cw.to_f64(), ch.to_f64())
-                                                    let p_vp = Mat { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: -pinfo.bbox_x0, f: pinfo.bbox_y1 }
+                                                    let vp_sx = if pw_f > 0.0001 { cw.to_f64() / pw_f } else { 1.0 }
+                                                    let vp_sy = if ph_f > 0.0001 { ch.to_f64() / ph_f } else { 1.0 }
+                                                    let p_vp = Mat {
+                                                        a: vp_sx,
+                                                        b: 0.0,
+                                                        c: 0.0,
+                                                        d: -vp_sy,
+                                                        e: -pinfo.bbox_x0 * vp_sx,
+                                                        f: pinfo.bbox_y1 * vp_sy,
+                                                    }
                                                     let _ = try { execute_content_stream(doc, mut cell_pm, pbytes, p_gs, pfonts, pgs, pxobjs, pshadings, [], [], mut cache, p_vp, depth + 1)?; () } catch { PdfError { .. } => () }
                                                     active_pat_cell = Option.Some(cell_pm)
                                                     active_pat_info = Option.Some(pinfo)
@@ -3748,10 +3780,10 @@ fn execute_content_stream(
                 let (p3x, p3y) = mat_apply(dev_mat, x, y + h)
                 if path.len() == 0 && (dev_mat.b > -0.0001 && dev_mat.b < 0.0001) && (dev_mat.c > -0.0001 && dev_mat.c < 0.0001) {
                     is_simple_rect = true
-                    rect_x0 = p0x
-                    rect_y0 = p0y
-                    rect_x1 = p2x
-                    rect_y1 = p2y
+                    rect_x0 = if p0x <= p2x { p0x } else { p2x }
+                    rect_y0 = if p0y <= p2y { p0y } else { p2y }
+                    rect_x1 = if p0x <= p2x { p2x } else { p0x }
+                    rect_y1 = if p0y <= p2y { p2y } else { p0y }
                 } else {
                     is_simple_rect = false
                 }
@@ -4022,12 +4054,29 @@ fn execute_content_stream(
                                 if cw <= 2048 && ch <= 2048 {
                                     let fx0 = cx0.to_f64()
                                     let fy0 = cy0.to_f64()
-                                    let shifted: Vec<Seg> = Vec.with_capacity<Seg>(path.len())
-                                    let si: u64 = 0
-                                    while si < path.len() {
-                                        let s = path[si]
-                                        shifted.push(Seg { x0: s.x0 - fx0, y0: s.y0 - fy0, x1: s.x1 - fx0, y1: s.y1 - fy0 })
-                                        si = si + 1
+                                    let closed_clip = if implicit_closes.len() > 0 || sp_open {
+                                        build_closed_fill_segs(path, implicit_closes, sp_open, sp_cur_x, sp_cur_y, sp_start_x, sp_start_y)
+                                    } else {
+                                        []
+                                    }
+                                    let shifted: Vec<Seg> = if closed_clip.len() > 0 {
+                                        let tmp: Vec<Seg> = Vec.with_capacity<Seg>(closed_clip.len())
+                                        let si: u64 = 0
+                                        while si < closed_clip.len() {
+                                            let s = closed_clip[si]
+                                            tmp.push(Seg { x0: s.x0 - fx0, y0: s.y0 - fy0, x1: s.x1 - fx0, y1: s.y1 - fy0 })
+                                            si = si + 1
+                                        }
+                                        tmp
+                                    } else {
+                                        let tmp: Vec<Seg> = Vec.with_capacity<Seg>(path.len())
+                                        let si: u64 = 0
+                                        while si < path.len() {
+                                            let s = path[si]
+                                            tmp.push(Seg { x0: s.x0 - fx0, y0: s.y0 - fy0, x1: s.x1 - fx0, y1: s.y1 - fy0 })
+                                            si = si + 1
+                                        }
+                                        tmp
                                     }
                                     let cm = clip_mask_from_path(shifted, cw, ch, pending_clip_eo)
                                     let saved_rgb: Vec<u8> = Vec.with_capacity<u8>(cw * ch * 3)
@@ -4354,6 +4403,7 @@ fn render_page_annotations(
                 // Skip hidden annotations (flag bit 2)
                 let flags = match dict_get_int(ad, "F") { Option.Some(fv) => fv, Option.None => 0 }
                 if (flags & 2) != 0 { i = i + 1; continue }
+                let drew_ap = false
                 let ap_opt = dict_get(ad, "AP")
                 match ap_opt {
                     Option.Some(apo) => {
@@ -4416,6 +4466,7 @@ fn render_page_annotations(
                                                     _ => (),
                                                 }
                                                 execute_xobject(doc, mut pm, sref, ags, parent_fonts, parent_gs_list, parent_xobjs, mut cache, viewport, 1)?
+                                                drew_ap = true
                                             },
                                             Option.None => (),
                                         }
@@ -4427,6 +4478,91 @@ fn render_page_annotations(
                         }
                     },
                     Option.None => (),
+                }
+                if !drew_ap {
+                    let is_widget = match dict_get_name(ad, "Subtype") { Option.Some(s) => s == "Widget", Option.None => false }
+                    let is_btn = match dict_get_name(ad, "FT") { Option.Some(s) => s == "Btn", Option.None => false }
+                    if is_widget && is_btn {
+                        let ff = match dict_get_int(ad, "Ff") { Option.Some(v) => v, Option.None => 0 }
+                        let is_radio = (ff & 32768) != 0
+                        let bw_pt: f64 = match dict_get(ad, "BS") {
+                            Option.Some(bso) => match resolve(doc, bso.clone())? {
+                                PdfObj.Dict(bsd) => match dict_get_real(bsd, "W") { Option.Some(w) => w, Option.None => 1.0 },
+                                _ => 1.0,
+                            },
+                            Option.None => 1.0,
+                        }
+                        let mk_opt: Option<PdfObj> = match dict_get(ad, "MK") {
+                            Option.Some(mko) => Option.Some(resolve(doc, mko.clone())?),
+                            Option.None => Option.None,
+                        }
+                        let bc_opt: Option<Color> = match mk_opt {
+                            Option.Some(PdfObj.Dict(mkd)) => match dict_get(mkd, "BC") {
+                                Option.Some(PdfObj.Array(ca)) => {
+                                    if ca.len() == 1 {
+                                        let g = obj_as_f64(ca[0])
+                                        Option.Some(Color { r: g, g: g, b: g })
+                                    } else if ca.len() == 3 {
+                                        Option.Some(Color { r: obj_as_f64(ca[0]), g: obj_as_f64(ca[1]), b: obj_as_f64(ca[2]) })
+                                    } else if ca.len() == 4 {
+                                        Option.Some(cmyk_to_rgb(obj_as_f64(ca[0]), obj_as_f64(ca[1]), obj_as_f64(ca[2]), obj_as_f64(ca[3])))
+                                    } else {
+                                        Option.None
+                                    }
+                                },
+                                _ => Option.None,
+                            },
+                            _ => Option.None,
+                        }
+                        if bw_pt > 0.0 && bc_opt.is_some() {
+                            match (dict_get(ad, "Rect"), bc_opt) {
+                                (Option.Some(PdfObj.Array(rc)), Option.Some(bcol)) => {
+                                    if rc.len() >= 4 {
+                                        let rx0 = obj_as_f64(rc[0])
+                                        let ry0 = obj_as_f64(rc[1])
+                                        let rx1 = obj_as_f64(rc[2])
+                                        let ry1 = obj_as_f64(rc[3])
+                                        let ux0 = if rx0 <= rx1 { rx0 } else { rx1 }
+                                        let ux1 = if rx0 <= rx1 { rx1 } else { rx0 }
+                                        let uy0 = if ry0 <= ry1 { ry0 } else { ry1 }
+                                        let uy1 = if ry0 <= ry1 { ry1 } else { ry0 }
+                                        let scale = approx_sqrt(viewport.a * viewport.a + viewport.b * viewport.b)
+                                        let lw_dev = bw_pt * (if scale > 0.001 { scale } else { 1.0 })
+                                        let inset = bw_pt * 0.5
+                                        let bx0 = ux0 + inset
+                                        let bx1 = ux1 - inset
+                                        let by0 = uy0 + inset
+                                        let by1 = uy1 - inset
+                                        if bx1 > bx0 && by1 > by0 {
+                                            let segs: Vec<Seg> = []
+                                            if is_radio {
+                                                let cx = (bx0 + bx1) * 0.5
+                                                let cy = (by0 + by1) * 0.5
+                                                let rx = (bx1 - bx0) * 0.5
+                                                let ry = (by1 - by0) * 0.5
+                                                let k: f64 = 0.5522847498
+                                                push_cubic(mut segs, viewport, cx + rx, cy, cx + rx, cy + ry * k, cx + rx * k, cy + ry, cx, cy + ry)
+                                                push_cubic(mut segs, viewport, cx, cy + ry, cx - rx * k, cy + ry, cx - rx, cy + ry * k, cx - rx, cy)
+                                                push_cubic(mut segs, viewport, cx - rx, cy, cx - rx, cy - ry * k, cx - rx * k, cy - ry, cx, cy - ry)
+                                                push_cubic(mut segs, viewport, cx, cy - ry, cx + rx * k, cy - ry, cx + rx, cy - ry * k, cx + rx, cy)
+                                            } else {
+                                                let (p0x, p0y) = mat_apply(viewport, bx0, by0)
+                                                let (p1x, p1y) = mat_apply(viewport, bx1, by0)
+                                                let (p2x, p2y) = mat_apply(viewport, bx1, by1)
+                                                let (p3x, p3y) = mat_apply(viewport, bx0, by1)
+                                                segs.push(Seg { x0: p0x, y0: p0y, x1: p1x, y1: p1y })
+                                                segs.push(Seg { x0: p1x, y0: p1y, x1: p2x, y1: p2y })
+                                                segs.push(Seg { x0: p2x, y0: p2y, x1: p3x, y1: p3y })
+                                                segs.push(Seg { x0: p3x, y0: p3y, x1: p0x, y1: p0y })
+                                            }
+                                            stroke_segments_aa(mut pm, segs, lw_dev, bcol, 1.0, base_gs.clip)
+                                        }
+                                    }
+                                },
+                                _ => (),
+                            }
+                        }
+                    }
                 }
             },
             _ => (),

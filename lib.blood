@@ -1639,3 +1639,114 @@ test "color contrast, xml xmp scanner, regex search, and pure-blood text diff" {
     let (added, deleted, equal) = diff_text_lines("a\nb\nc", "a\nx\nc\nd")
     assert added == 2 && deleted == 1 && equal == 2
 }
+
+test "deep spec: GSUB 5 / GPOS 7 context, G3 2D, JBIG2 halftone, ICC para/intent" {
+    // 1. GSUB LookupType 5 Format 3 & GPOS LookupType 7 Format 3 (empty/minimal table)
+    assert !otf_gsub_context_matches([0u8, 1u8], [1, 2], 0)
+    assert !otf_gpos_context_matches([0u8, 1u8], [1, 2], 0)
+
+    // 2. CCITT G3 2D: decode 2-row 8px stream (EOL=0x001, tag=1 for 1D MH, tag=0 for 2D MR)
+    // Build a simple valid 8x2 G3 2D bitstream: EOL (000000000001) + tag=1 + white-8 (10011) + EOL + tag=0 + V(0) (1)
+    // Pack manually: 00000000 0001_1_100 11_000000 000001_0_1 = 0x00, 0x1C, 0xC0, 0x05, ...
+    let g3_res = decode_ccitt_g3_2d([0x00u8, 0x1Cu8, 0xC0u8, 0x05u8, 0x00u8], 8, 2, false)
+    assert g3_res.width == 8 && g3_res.height == 2
+    match g3_res.data {
+        ImgData.Mono1Bit(bits) => assert bits.len() == 2,
+        _ => assert false,
+    }
+
+    // 3. JBIG2 halftone region helper (both MMR and arithmetic paths return valid packed stride)
+    let ht_mmr = decode_jbig2_halftone_region([0x00u8, 0x10u8, 0x01u8], 8, 2, true, 0)
+    assert ht_mmr.len() == 2
+    let ht_ar = decode_jbig2_halftone_region([0x00u8, 0x00u8, 0x00u8, 0x00u8], 8, 2, false, 0)
+    assert ht_ar.len() == 2
+
+    // 4. ICC v4 'para' TRC curve (funcType 0, gamma = 2.2 in s15Fixed16 = 0x00023333)
+    let picc: Vec<u8> = Vec.with_capacity<u8>(160)
+    let pi: u64 = 0
+    while pi < 160 { picc.push(0); pi = pi + 1 }
+    picc[131] = 1 // tag_count = 1
+    // 'rTRC' = 0x72545243 at 132, offset = 144, len = 16
+    picc[132] = 0x72; picc[133] = 0x54; picc[134] = 0x52; picc[135] = 0x43
+    picc[139] = 144; picc[143] = 16
+    // 'para' = 0x70617261 at 144, funcType=0 at 152, gamma=2.2 (0x00023333) at 156
+    picc[144] = 0x70; picc[145] = 0x61; picc[146] = 0x72; picc[147] = 0x61
+    picc[156] = 0x00; picc[157] = 0x02; picc[158] = 0x33; picc[159] = 0x33
+    let pg = parse_icc_curv_gamma(picc)
+    assert pg > 2.19 && pg < 2.21
+
+    // 5. Rendering-intent-aware ICC apply (A2B0/A2B1/A2B2 fallback on minimal profile leaves buffer intact)
+    let buf: Vec<u8> = [128u8, 64u8, 32u8]
+    apply_icc_rgb_with_intent(picc, mut buf, 1)
+    assert buf.len() == 3
+}
+
+test "recursive GSUB 5/6 & GPOS 7/8 execution and ICC B2A*/mAB/Bradford/BPC" {
+    // 1. OpenType GSUB Type 5 Format 3 -> nested LookupRecord -> Type 1 Single (delta +10 on gid 5)
+    // Layout: sfnt header(12) + 1 table record(16) = 28; GSUB @ 28 (len 90):
+    //   GSUB header: lookupListOff = 10 -> 38
+    //   LookupList @ 38: count=2, loff[0]=6->44, loff[1]=28->66
+    //   Lookup[0] @ 44: type=5 (Context), sub_count=1, soff[0]=6->50
+    //   Context Fmt3 @ 50: fmt=3, glyphCount=1, seqLookupCount=1, covOff=8->58, rec=(seqIdx=0, lookupIdx=1) @ 58? Wait: cov[0] @ 56, rec @ 58
+    let sf: Vec<u8> = Vec.with_capacity<u8>(140)
+    let si: u64 = 0
+    while si < 140 { sf.push(0); si = si + 1 }
+    sf[5] = 1
+    sf[12] = 0x47; sf[13] = 0x53; sf[14] = 0x55; sf[15] = 0x42 // 'GSUB'
+    sf[23] = 28; sf[27] = 100
+    sf[37] = 10 // lookupListOffset -> 38
+    sf[39] = 2  // lcount = 2
+    sf[41] = 6  // lookup[0] -> 44
+    sf[43] = 38 // lookup[1] -> 76
+    // Lookup[0] @ 44: Context (5), sub_count=1, soff[0]=8 -> 52
+    sf[45] = 5; sf[49] = 1; sf[51] = 8
+    // Context Fmt3 @ 52: fmt=3, gcount=1, seqLookupCount=1, cov[0]=12->64, rec=(0, 1) @ 60..63
+    sf[53] = 3; sf[55] = 1; sf[57] = 1; sf[59] = 12
+    sf[61] = 0; sf[63] = 1
+    // Coverage Fmt1 @ 64: fmt=1, count=1, gid=5
+    sf[65] = 1; sf[67] = 1; sf[69] = 5
+    // Lookup[1] @ 76: SingleSubst (1), sub_count=1, soff[0]=8 -> 84
+    sf[77] = 1; sf[81] = 1; sf[83] = 8
+    // SingleSubst Fmt1 @ 84: fmt=1, covOff=6->90, delta=+10
+    sf[85] = 1; sf[87] = 6; sf[89] = 10
+    // Coverage Fmt1 @ 90: fmt=1, count=1, gid=5
+    sf[91] = 1; sf[93] = 1; sf[95] = 5
+    assert otf_gsub_context_matches(sf, [5, 2], 0)
+    let out_g = otf_apply_gsub_context(sf, [5, 2])
+    assert out_g[0] == 15 && out_g[1] == 2
+
+    // 2. ClassDef Format 1 & Format 2 empty guard
+    assert otf_class_def([0u8, 1u8], 0, 5) == 0
+
+    // 3. Bradford D50 -> D65 chromatic adaptation (D50 whitepoint maps close to D65 0.9505, 1.0, 1.0888)
+    let (ax, ay, az) = icc_chromatic_adapt_d50_to_d65(0.9642, 1.0, 0.8249)
+    assert ax > 0.94 && ax < 0.96 && ay > 0.99 && ay < 1.01 && az > 1.07 && az < 1.11
+
+    // 4. ISO 18619 linear Black-Point Compensation
+    assert icc_apply_bpc(0.1, 0.1, 0.0) < 0.001
+    assert icc_apply_bpc(1.0, 0.1, 0.0) > 0.999
+    let mid_bpc = icc_apply_bpc(0.55, 0.1, 0.0)
+    assert mid_bpc > 0.49 && mid_bpc < 0.51
+
+    // 5. ICC v4 'mAB ' multi-stage tag (3x3 identity-like scaling matrix: r *= 0.5, g *= 1.0, b *= 1.0)
+    let micc: Vec<u8> = Vec.with_capacity<u8>(230)
+    let mi: u64 = 0
+    while mi < 230 { micc.push(0); mi = mi + 1 }
+    micc[131] = 1
+    // 'A2B0' @ 132, offset = 144, len = 80
+    micc[132] = 0x41; micc[133] = 0x32; micc[134] = 0x42; micc[135] = 0x30
+    micc[139] = 144; micc[143] = 80
+    // 'mAB ' @ 144, in_ch=3 @ 152, out_ch=3 @ 153, mat_rel=32 @ 160
+    micc[144] = 0x6D; micc[145] = 0x41; micc[146] = 0x42; micc[147] = 0x20
+    micc[152] = 3; micc[153] = 3
+    micc[163] = 32
+    // Matrix @ 176: e00=0.5 (0x00008000), e11=1.0 (0x00010000), e22=1.0 (0x00010000)
+    micc[178] = 0x80
+    micc[193] = 0x01
+    micc[209] = 0x01
+    assert parse_icc_mab_mba_kind(micc, 0x4132_4230) == 3
+    assert parse_icc_b2a_tag_kind(micc, 0) == 0
+    let mrgb: Vec<u8> = [200u8, 100u8, 50u8]
+    assert apply_icc_rgb_mab_mba(micc, mut mrgb, 0x4132_4230)
+    assert mrgb[0] >= 99u8 && mrgb[0] <= 101u8 && mrgb[1] == 100u8 && mrgb[2] == 50u8
+}

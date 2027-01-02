@@ -1103,6 +1103,559 @@ pub fn otf_gpos_chain_context_matches(sfnt: [u8], gids: [u64], pos: u64) -> bool
     false
 }
 
+// Check OpenType coverage-based Context subtable (Format 3) at `pos` in `gids`.
+// Shared by GSUB LookupType 5 Format 3 and GPOS LookupType 7 Format 3.
+fn otf_match_context_fmt3(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> bool {
+    if st + 6 > sfnt.len() || otf_u16_be(sfnt, st) != 3 { return false }
+    let glyph_count = otf_u16_be(sfnt, st + 2)
+    if glyph_count == 0 || pos + glyph_count > gids.len() { return false }
+    let cov_base = st + 6
+    if cov_base + glyph_count * 2 > sfnt.len() { return false }
+    let gi: u64 = 0
+    while gi < glyph_count {
+        let cov = st + otf_u16_be(sfnt, cov_base + gi * 2)
+        if otf_coverage_index(sfnt, cov, gids[pos + gi]).is_none() { return false }
+        gi = gi + 1
+    }
+    true
+}
+
+// Returns true if any GSUB LookupType 5 Format 3 rule matches `gids` at `pos`.
+pub fn otf_gsub_context_matches(sfnt: [u8], gids: [u64], pos: u64) -> bool {
+    let (gsub, _) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gsub {
+        Option.Some(p) => p,
+        Option.None => return false,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return false }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return false }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 <= sfnt.len() && otf_u16_be(sfnt, lookup) == 5 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if otf_match_context_fmt3(sfnt, st, gids, pos) { return true }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    false
+}
+
+// Returns true if any GPOS LookupType 7 Format 3 rule matches `gids` at `pos`.
+pub fn otf_gpos_context_matches(sfnt: [u8], gids: [u64], pos: u64) -> bool {
+    let (_, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gpos {
+        Option.Some(p) => p,
+        Option.None => return false,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return false }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return false }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_pos = ll + 2 + li * 2
+        if loff_pos + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_pos)
+        if lookup + 6 <= sfnt.len() && otf_u16_be(sfnt, lookup) == 7 {
+            let sub_count = otf_u16_be(sfnt, lookup + 4)
+            let slim = if sub_count > 32 { 32 } else { sub_count }
+            let si: u64 = 0
+            while si < slim {
+                let soff_pos = lookup + 6 + si * 2
+                if soff_pos + 2 > sfnt.len() { break }
+                let st = lookup + otf_u16_be(sfnt, soff_pos)
+                if otf_match_context_fmt3(sfnt, st, gids, pos) { return true }
+                si = si + 1
+            }
+        }
+        li = li + 1
+    }
+    false
+}
+
+// OpenType ClassDef lookup (Format 1 & Format 2); returns class 0 when glyph is absent.
+pub fn otf_class_def(sfnt: [u8], cd_off: u64, gid: u64) -> u64 {
+    if cd_off + 4 > sfnt.len() { return 0 }
+    let fmt = otf_u16_be(sfnt, cd_off)
+    if fmt == 1 {
+        if cd_off + 6 > sfnt.len() { return 0 }
+        let start_gid = otf_u16_be(sfnt, cd_off + 2)
+        let count = otf_u16_be(sfnt, cd_off + 4)
+        if gid < start_gid || gid >= start_gid + count { return 0 }
+        let off = cd_off + 6 + (gid - start_gid) * 2
+        if off + 2 > sfnt.len() { return 0 }
+        return otf_u16_be(sfnt, off)
+    } else if fmt == 2 {
+        let range_count = otf_u16_be(sfnt, cd_off + 2)
+        let rlim = if range_count > 1024 { 1024 } else { range_count }
+        let i: u64 = 0
+        while i < rlim {
+            let off = cd_off + 4 + i * 6
+            if off + 6 > sfnt.len() { break }
+            let start_gid = otf_u16_be(sfnt, off)
+            let end_gid = otf_u16_be(sfnt, off + 2)
+            let cls = otf_u16_be(sfnt, off + 4)
+            if gid >= start_gid && gid <= end_gid { return cls }
+            i = i + 1
+        }
+    }
+    0
+}
+
+// Context Format 1 (simple glyph sequences): returns (seq_lookup_count, seq_lookup_off) on match.
+fn otf_match_context_fmt1(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> Option<(u64, u64)> {
+    if st + 6 > sfnt.len() || pos >= gids.len() || otf_u16_be(sfnt, st) != 1 { return Option.None }
+    let cov = st + otf_u16_be(sfnt, st + 2)
+    let cidx = match otf_coverage_index(sfnt, cov, gids[pos]) {
+        Option.Some(i) => i,
+        Option.None => return Option.None,
+    }
+    let set_count = otf_u16_be(sfnt, st + 4)
+    if cidx >= set_count || st + 6 + cidx * 2 + 2 > sfnt.len() { return Option.None }
+    let set_off = st + otf_u16_be(sfnt, st + 6 + cidx * 2)
+    if set_off + 2 > sfnt.len() { return Option.None }
+    let rule_count = otf_u16_be(sfnt, set_off)
+    let rlim = if rule_count > 64 { 64 } else { rule_count }
+    let ri: u64 = 0
+    while ri < rlim {
+        let roff_p = set_off + 2 + ri * 2
+        if roff_p + 2 > sfnt.len() { break }
+        let rule = set_off + otf_u16_be(sfnt, roff_p)
+        if rule + 4 > sfnt.len() { ri = ri + 1; continue }
+        let gcount = otf_u16_be(sfnt, rule)
+        let lcount = otf_u16_be(sfnt, rule + 2)
+        if gcount == 0 || pos + gcount > gids.len() { ri = ri + 1; continue }
+        let need_tail = (gcount - 1) * 2
+        if rule + 4 + need_tail > sfnt.len() { ri = ri + 1; continue }
+        let matched = true
+        let gi: u64 = 1
+        while gi < gcount {
+            if gids[pos + gi] != otf_u16_be(sfnt, rule + 4 + (gi - 1) * 2) {
+                matched = false
+                break
+            }
+            gi = gi + 1
+        }
+        if matched {
+            let lr_off = rule + 4 + need_tail
+            if lr_off + lcount * 4 <= sfnt.len() {
+                return Option.Some((lcount, lr_off))
+            }
+        }
+        ri = ri + 1
+    }
+    Option.None
+}
+
+// Context Format 2 (class-based glyph sequences): returns (seq_lookup_count, seq_lookup_off) on match.
+fn otf_match_context_fmt2(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> Option<(u64, u64)> {
+    if st + 8 > sfnt.len() || pos >= gids.len() || otf_u16_be(sfnt, st) != 2 { return Option.None }
+    let cov = st + otf_u16_be(sfnt, st + 2)
+    if otf_coverage_index(sfnt, cov, gids[pos]).is_none() { return Option.None }
+    let class_def = st + otf_u16_be(sfnt, st + 4)
+    let cset_count = otf_u16_be(sfnt, st + 6)
+    let cls0 = otf_class_def(sfnt, class_def, gids[pos])
+    if cls0 >= cset_count || st + 8 + cls0 * 2 + 2 > sfnt.len() { return Option.None }
+    let cs_rel = otf_u16_be(sfnt, st + 8 + cls0 * 2)
+    if cs_rel == 0 { return Option.None }
+    let cset = st + cs_rel
+    if cset + 2 > sfnt.len() { return Option.None }
+    let rule_count = otf_u16_be(sfnt, cset)
+    let rlim = if rule_count > 64 { 64 } else { rule_count }
+    let ri: u64 = 0
+    while ri < rlim {
+        let roff_p = cset + 2 + ri * 2
+        if roff_p + 2 > sfnt.len() { break }
+        let rule = cset + otf_u16_be(sfnt, roff_p)
+        if rule + 4 > sfnt.len() { ri = ri + 1; continue }
+        let gcount = otf_u16_be(sfnt, rule)
+        let lcount = otf_u16_be(sfnt, rule + 2)
+        if gcount == 0 || pos + gcount > gids.len() { ri = ri + 1; continue }
+        let need_tail = (gcount - 1) * 2
+        if rule + 4 + need_tail > sfnt.len() { ri = ri + 1; continue }
+        let matched = true
+        let gi: u64 = 1
+        while gi < gcount {
+            if otf_class_def(sfnt, class_def, gids[pos + gi]) != otf_u16_be(sfnt, rule + 4 + (gi - 1) * 2) {
+                matched = false
+                break
+            }
+            gi = gi + 1
+        }
+        if matched {
+            let lr_off = rule + 4 + need_tail
+            if lr_off + lcount * 4 <= sfnt.len() {
+                return Option.Some((lcount, lr_off))
+            }
+        }
+        ri = ri + 1
+    }
+    Option.None
+}
+
+// Context Format 3 (coverage-based) returning (seq_lookup_count, seq_lookup_off).
+fn otf_match_context_fmt3_records(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> Option<(u64, u64)> {
+    if !otf_match_context_fmt3(sfnt, st, gids, pos) { return Option.None }
+    let gcount = otf_u16_be(sfnt, st + 2)
+    let lcount = otf_u16_be(sfnt, st + 4)
+    let lr_off = st + 6 + gcount * 2
+    if lr_off + lcount * 4 > sfnt.len() { return Option.None }
+    Option.Some((lcount, lr_off))
+}
+
+// Chaining Context Format 3 returning (seq_lookup_count, seq_lookup_off).
+fn otf_match_chain_fmt3_records(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> Option<(u64, u64)> {
+    if !otf_match_chain_fmt3(sfnt, st, gids, pos) { return Option.None }
+    let p = st + 2
+    let bt_count = otf_u16_be(sfnt, p)
+    p = p + 2 + bt_count * 2
+    let in_count = otf_u16_be(sfnt, p)
+    p = p + 2 + in_count * 2
+    let la_count = otf_u16_be(sfnt, p)
+    p = p + 2 + la_count * 2
+    if p + 2 > sfnt.len() { return Option.None }
+    let lcount = otf_u16_be(sfnt, p)
+    let lr_off = p + 2
+    if lr_off + lcount * 4 > sfnt.len() { return Option.None }
+    Option.Some((lcount, lr_off))
+}
+
+// Chaining Context Format 1 (simple glyph arrays).
+fn otf_match_chain_fmt1_records(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> Option<(u64, u64)> {
+    if st + 6 > sfnt.len() || pos >= gids.len() || otf_u16_be(sfnt, st) != 1 { return Option.None }
+    let cov = st + otf_u16_be(sfnt, st + 2)
+    let cidx = match otf_coverage_index(sfnt, cov, gids[pos]) {
+        Option.Some(i) => i,
+        Option.None => return Option.None,
+    }
+    let set_count = otf_u16_be(sfnt, st + 4)
+    if cidx >= set_count || st + 6 + cidx * 2 + 2 > sfnt.len() { return Option.None }
+    let cset = st + otf_u16_be(sfnt, st + 6 + cidx * 2)
+    if cset + 2 > sfnt.len() { return Option.None }
+    let rule_count = otf_u16_be(sfnt, cset)
+    let rlim = if rule_count > 64 { 64 } else { rule_count }
+    let ri: u64 = 0
+    while ri < rlim {
+        let roff_p = cset + 2 + ri * 2
+        if roff_p + 2 > sfnt.len() { break }
+        let rule = cset + otf_u16_be(sfnt, roff_p)
+        let p = rule
+        if p + 2 > sfnt.len() { ri = ri + 1; continue }
+        let bt_count = otf_u16_be(sfnt, p); p = p + 2
+        if p + bt_count * 2 + 2 > sfnt.len() || pos < bt_count { ri = ri + 1; continue }
+        let ok = true
+        let bi: u64 = 0
+        while bi < bt_count {
+            if gids[pos - 1 - bi] != otf_u16_be(sfnt, p + bi * 2) { ok = false; break }
+            bi = bi + 1
+        }
+        p = p + bt_count * 2
+        if !ok { ri = ri + 1; continue }
+        let in_count = otf_u16_be(sfnt, p); p = p + 2
+        if in_count == 0 || pos + in_count > gids.len() || p + (in_count - 1) * 2 + 2 > sfnt.len() { ri = ri + 1; continue }
+        let ii: u64 = 1
+        while ii < in_count {
+            if gids[pos + ii] != otf_u16_be(sfnt, p + (ii - 1) * 2) { ok = false; break }
+            ii = ii + 1
+        }
+        p = p + (in_count - 1) * 2
+        if !ok { ri = ri + 1; continue }
+        let la_count = otf_u16_be(sfnt, p); p = p + 2
+        if p + la_count * 2 + 2 > sfnt.len() || pos + in_count + la_count > gids.len() { ri = ri + 1; continue }
+        let li: u64 = 0
+        while li < la_count {
+            if gids[pos + in_count + li] != otf_u16_be(sfnt, p + li * 2) { ok = false; break }
+            li = li + 1
+        }
+        p = p + la_count * 2
+        if ok {
+            let lcount = otf_u16_be(sfnt, p)
+            let lr_off = p + 2
+            if lr_off + lcount * 4 <= sfnt.len() {
+                return Option.Some((lcount, lr_off))
+            }
+        }
+        ri = ri + 1
+    }
+    Option.None
+}
+
+// Chaining Context Format 2 (class-based arrays).
+fn otf_match_chain_fmt2_records(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> Option<(u64, u64)> {
+    if st + 12 > sfnt.len() || pos >= gids.len() || otf_u16_be(sfnt, st) != 2 { return Option.None }
+    let cov = st + otf_u16_be(sfnt, st + 2)
+    if otf_coverage_index(sfnt, cov, gids[pos]).is_none() { return Option.None }
+    let bt_cd = st + otf_u16_be(sfnt, st + 4)
+    let in_cd = st + otf_u16_be(sfnt, st + 6)
+    let la_cd = st + otf_u16_be(sfnt, st + 8)
+    let cset_count = otf_u16_be(sfnt, st + 10)
+    let cls0 = otf_class_def(sfnt, in_cd, gids[pos])
+    if cls0 >= cset_count || st + 12 + cls0 * 2 + 2 > sfnt.len() { return Option.None }
+    let cs_rel = otf_u16_be(sfnt, st + 12 + cls0 * 2)
+    if cs_rel == 0 { return Option.None }
+    let cset = st + cs_rel
+    if cset + 2 > sfnt.len() { return Option.None }
+    let rule_count = otf_u16_be(sfnt, cset)
+    let rlim = if rule_count > 64 { 64 } else { rule_count }
+    let ri: u64 = 0
+    while ri < rlim {
+        let roff_p = cset + 2 + ri * 2
+        if roff_p + 2 > sfnt.len() { break }
+        let rule = cset + otf_u16_be(sfnt, roff_p)
+        let p = rule
+        if p + 2 > sfnt.len() { ri = ri + 1; continue }
+        let bt_count = otf_u16_be(sfnt, p); p = p + 2
+        if p + bt_count * 2 + 2 > sfnt.len() || pos < bt_count { ri = ri + 1; continue }
+        let ok = true
+        let bi: u64 = 0
+        while bi < bt_count {
+            if otf_class_def(sfnt, bt_cd, gids[pos - 1 - bi]) != otf_u16_be(sfnt, p + bi * 2) { ok = false; break }
+            bi = bi + 1
+        }
+        p = p + bt_count * 2
+        if !ok { ri = ri + 1; continue }
+        let in_count = otf_u16_be(sfnt, p); p = p + 2
+        if in_count == 0 || pos + in_count > gids.len() || p + (in_count - 1) * 2 + 2 > sfnt.len() { ri = ri + 1; continue }
+        let ii: u64 = 1
+        while ii < in_count {
+            if otf_class_def(sfnt, in_cd, gids[pos + ii]) != otf_u16_be(sfnt, p + (ii - 1) * 2) { ok = false; break }
+            ii = ii + 1
+        }
+        p = p + (in_count - 1) * 2
+        if !ok { ri = ri + 1; continue }
+        let la_count = otf_u16_be(sfnt, p); p = p + 2
+        if p + la_count * 2 + 2 > sfnt.len() || pos + in_count + la_count > gids.len() { ri = ri + 1; continue }
+        let li: u64 = 0
+        while li < la_count {
+            if otf_class_def(sfnt, la_cd, gids[pos + in_count + li]) != otf_u16_be(sfnt, p + li * 2) { ok = false; break }
+            li = li + 1
+        }
+        p = p + la_count * 2
+        if ok {
+            let lcount = otf_u16_be(sfnt, p)
+            let lr_off = p + 2
+            if lr_off + lcount * 4 <= sfnt.len() {
+                return Option.Some((lcount, lr_off))
+            }
+        }
+        ri = ri + 1
+    }
+    Option.None
+}
+
+// Match any Format (1, 2, or 3) of GSUB 5 / GPOS 7 Context subtable.
+fn otf_match_context_any(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> Option<(u64, u64)> {
+    if st + 2 > sfnt.len() { return Option.None }
+    let fmt = otf_u16_be(sfnt, st)
+    if fmt == 1 { return otf_match_context_fmt1(sfnt, st, gids, pos) }
+    if fmt == 2 { return otf_match_context_fmt2(sfnt, st, gids, pos) }
+    if fmt == 3 { return otf_match_context_fmt3_records(sfnt, st, gids, pos) }
+    Option.None
+}
+
+// Match any Format (1, 2, or 3) of GSUB 6 / GPOS 8 Chaining Context subtable.
+fn otf_match_chain_any(sfnt: [u8], st: u64, gids: [u64], pos: u64) -> Option<(u64, u64)> {
+    if st + 2 > sfnt.len() { return Option.None }
+    let fmt = otf_u16_be(sfnt, st)
+    if fmt == 1 { return otf_match_chain_fmt1_records(sfnt, st, gids, pos) }
+    if fmt == 2 { return otf_match_chain_fmt2_records(sfnt, st, gids, pos) }
+    if fmt == 3 { return otf_match_chain_fmt3_records(sfnt, st, gids, pos) }
+    Option.None
+}
+
+// Apply a single GSUB lookup (index `lookup_idx`) at `pos` inside `gids`, recursively
+// executing nested LookupRecords for GSUB Types 5 & 6 (depth-bounded to 8).
+fn otf_apply_gsub_lookup_at(sfnt: [u8], ll: u64, lcount: u64, lookup_idx: u64, mut gids: Vec<u64>, pos: u64, depth: u64) {
+    if depth > 8 || lookup_idx >= lcount || pos >= gids.len() { return () }
+    let loff_p = ll + 2 + lookup_idx * 2
+    if loff_p + 2 > sfnt.len() { return () }
+    let lookup = ll + otf_u16_be(sfnt, loff_p)
+    if lookup + 6 > sfnt.len() { return () }
+    let ltype = otf_u16_be(sfnt, lookup)
+    let sub_count = otf_u16_be(sfnt, lookup + 4)
+    let slim = if sub_count > 32 { 32 } else { sub_count }
+    let si: u64 = 0
+    while si < slim {
+        let soff_p = lookup + 6 + si * 2
+        if soff_p + 2 > sfnt.len() { break }
+        let st = lookup + otf_u16_be(sfnt, soff_p)
+        if ltype == 1 && st + 6 <= sfnt.len() {
+            let fmt = otf_u16_be(sfnt, st)
+            let cov = st + otf_u16_be(sfnt, st + 2)
+            match otf_coverage_index(sfnt, cov, gids[pos]) {
+                Option.Some(ci) => {
+                    if fmt == 1 {
+                        let d_raw = otf_u16_be(sfnt, st + 4)
+                        let delta: i64 = if d_raw >= 32768 { d_raw.to_i64() - 65536 } else { d_raw.to_i64() }
+                        gids[pos] = ((gids[pos].to_i64() + delta) & 65535).to_u64()
+                        return ()
+                    } else if fmt == 2 && st + 6 + ci * 2 + 2 <= sfnt.len() {
+                        gids[pos] = otf_u16_be(sfnt, st + 6 + ci * 2)
+                        return ()
+                    }
+                },
+                Option.None => (),
+            }
+        } else if ltype == 5 || ltype == 6 {
+            let rec_opt = if ltype == 5 { otf_match_context_any(sfnt, st, gids, pos) } else { otf_match_chain_any(sfnt, st, gids, pos) }
+            match rec_opt {
+                Option.Some((rl_count, rl_off)) => {
+                    let rlim = if rl_count > 16 { 16 } else { rl_count }
+                    let ri: u64 = 0
+                    while ri < rlim {
+                        let rpos = rl_off + ri * 4
+                        if rpos + 4 > sfnt.len() { break }
+                        let seq_idx = otf_u16_be(sfnt, rpos)
+                        let nested_idx = otf_u16_be(sfnt, rpos + 2)
+                        let target_pos = pos + seq_idx
+                        if target_pos < gids.len() {
+                            otf_apply_gsub_lookup_at(sfnt, ll, lcount, nested_idx, mut gids, target_pos, depth + 1)
+                        }
+                        ri = ri + 1
+                    }
+                    return ()
+                },
+                Option.None => (),
+            }
+        }
+        si = si + 1
+    }
+}
+
+// Execute all GSUB LookupType 5/6 contextual/chaining lookups (Formats 1, 2, 3) recursively over `gids`.
+pub fn otf_apply_gsub_context(sfnt: [u8], gids: [u64]) -> Vec<u64> {
+    let out = gids.to_vec()
+    let (gsub, _) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gsub {
+        Option.Some(p) => p,
+        Option.None => return out,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return out }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return out }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let li: u64 = 0
+    while li < llim {
+        let loff_p = ll + 2 + li * 2
+        if loff_p + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_p)
+        if lookup + 6 <= sfnt.len() {
+            let ltype = otf_u16_be(sfnt, lookup)
+            if ltype == 5 || ltype == 6 {
+                let pos: u64 = 0
+                while pos < out.len() {
+                    otf_apply_gsub_lookup_at(sfnt, ll, lcount, li, mut out, pos, 0)
+                    pos = pos + 1
+                }
+            }
+        }
+        li = li + 1
+    }
+    out
+}
+
+// Evaluate a single GPOS lookup (index `lookup_idx`) at `pos` inside `gids`, recursively
+// summing nested LookupRecord xAdvance adjustments for GPOS Types 7 & 8 (depth-bounded to 8).
+fn otf_read_gpos_lookup_xadv_at(sfnt: [u8], ll: u64, lcount: u64, lookup_idx: u64, gids: [u64], pos: u64, depth: u64) -> i64 {
+    if depth > 8 || lookup_idx >= lcount || pos >= gids.len() { return 0 }
+    let loff_p = ll + 2 + lookup_idx * 2
+    if loff_p + 2 > sfnt.len() { return 0 }
+    let lookup = ll + otf_u16_be(sfnt, loff_p)
+    if lookup + 6 > sfnt.len() { return 0 }
+    let ltype = otf_u16_be(sfnt, lookup)
+    let sub_count = otf_u16_be(sfnt, lookup + 4)
+    let slim = if sub_count > 32 { 32 } else { sub_count }
+    let si: u64 = 0
+    while si < slim {
+        let soff_p = lookup + 6 + si * 2
+        if soff_p + 2 > sfnt.len() { break }
+        let st = lookup + otf_u16_be(sfnt, soff_p)
+        if ltype == 1 && st + 8 <= sfnt.len() {
+            let fmt = otf_u16_be(sfnt, st)
+            let cov = st + otf_u16_be(sfnt, st + 2)
+            let vfmt = otf_u16_be(sfnt, st + 4)
+            if otf_coverage_index(sfnt, cov, gids[pos]).is_some() && (vfmt & 0x0004) != 0 {
+                if fmt == 1 {
+                    let xoff: u64 = st + 6 + (if (vfmt & 0x0001) != 0 { 2 } else { 0 }) + (if (vfmt & 0x0002) != 0 { 2 } else { 0 })
+                    if xoff + 2 <= sfnt.len() {
+                        let raw = otf_u16_be(sfnt, xoff)
+                        return if raw >= 32768 { raw.to_i64() - 65536 } else { raw.to_i64() }
+                    }
+                }
+            }
+        } else if ltype == 7 || ltype == 8 {
+            let rec_opt = if ltype == 7 { otf_match_context_any(sfnt, st, gids, pos) } else { otf_match_chain_any(sfnt, st, gids, pos) }
+            match rec_opt {
+                Option.Some((rl_count, rl_off)) => {
+                    let total: i64 = 0
+                    let rlim = if rl_count > 16 { 16 } else { rl_count }
+                    let ri: u64 = 0
+                    while ri < rlim {
+                        let rpos = rl_off + ri * 4
+                        if rpos + 4 > sfnt.len() { break }
+                        let seq_idx = otf_u16_be(sfnt, rpos)
+                        let nested_idx = otf_u16_be(sfnt, rpos + 2)
+                        let target_pos = pos + seq_idx
+                        if target_pos < gids.len() {
+                            total = total + otf_read_gpos_lookup_xadv_at(sfnt, ll, lcount, nested_idx, gids, target_pos, depth + 1)
+                        }
+                        ri = ri + 1
+                    }
+                    return total
+                },
+                Option.None => (),
+            }
+        }
+        si = si + 1
+    }
+    0
+}
+
+// Compute total xAdvance adjustment from all GPOS LookupType 7/8 contextual/chaining lookups at `pos`.
+pub fn otf_read_gpos_context_xadv(sfnt: [u8], gids: [u64], pos: u64) -> i64 {
+    let (_, gpos) = otf_find_gsub_gpos_tables(sfnt)
+    let (base, tlen) = match gpos {
+        Option.Some(p) => p,
+        Option.None => return 0,
+    }
+    if tlen < 10 || base + 10 > sfnt.len() { return 0 }
+    let ll = base + otf_u16_be(sfnt, base + 8)
+    if ll + 2 > sfnt.len() { return 0 }
+    let lcount = otf_u16_be(sfnt, ll)
+    let llim = if lcount > 128 { 128 } else { lcount }
+    let total: i64 = 0
+    let li: u64 = 0
+    while li < llim {
+        let loff_p = ll + 2 + li * 2
+        if loff_p + 2 > sfnt.len() { break }
+        let lookup = ll + otf_u16_be(sfnt, loff_p)
+        if lookup + 6 <= sfnt.len() {
+            let ltype = otf_u16_be(sfnt, lookup)
+            if ltype == 7 || ltype == 8 {
+                total = total + otf_read_gpos_lookup_xadv_at(sfnt, ll, lcount, li, gids, pos, 0)
+            }
+        }
+        li = li + 1
+    }
+    total
+}
+
 // Reorders Indic pre-base matras visually before their base consonant.
 fn reorder_indic_prebase_matras(cps: [u32]) -> Vec<u32> {
     let n = cps.len()

@@ -108,6 +108,28 @@ pub fn decode_jbig2_image(input: [u8], globals: [u8], width: u64, height: u64) -
             jbig2_blit_symbol(mut dst, width, height, refined, 0, 0, 0)
             return Option.Some(DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(dst) })
         }
+        // Immediate halftone region (22 = non-lossless/lossy, 23 = lossless)
+        // ISO/IEC 14492 §7.4.5: 17-byte region info + 1-byte hflags + 16-byte grid params (hgw, hgh, hgx, hgy, hrx, hry)
+        if (s.seg_type == 22 || s.seg_type == 23) && s.data_start + 34 <= input.len() {
+            let off = s.data_start
+            let rw = jb_u32_be(input, off).to_u64()
+            let rh = jb_u32_be(input, off + 4).to_u64()
+            let hflags = input[off + 17]
+            let is_mmr = (hflags & 0x01) != 0
+            let htemplate = (hflags >> 1) & 0x03
+            let use_w = if rw > 0 { rw } else { width }
+            let use_h = if rh > 0 { rh } else { height }
+            let hdr_end = off + 34
+            if hdr_end < input.len() && use_w > 0 && use_h > 0 {
+                let payload = input[hdr_end..input.len()]
+                let bm = decode_jbig2_halftone_region(payload, use_w, use_h, is_mmr, htemplate)
+                return Option.Some(DecodedImage {
+                    width: use_w,
+                    height: use_h,
+                    data: ImgData.Mono1Bit(bm),
+                })
+            }
+        }
         // Immediate generic region (38 = lossless, 39 = immediate)
         // ISO/IEC 14492 §7.4.6: 17-byte region segment info (4w+4h+4x+4y+1comb) + 1-byte flags at off+17
         if (s.seg_type == 38 || s.seg_type == 39) && s.data_start + 18 <= input.len() {
@@ -1294,6 +1316,19 @@ fn decode_jbig2_symbol_dict(data: [u8], widths: [u64], heights: [u64], template:
 }
 
 // Compose a JBIG2 text region from decoded dictionary symbols and (sym_idx, x, y) placements.
+// Decode a JBIG2 halftone region payload (ISO/IEC 14492 §6.6) into a packed 1-bit bitmap.
+// Supports both MMR-coded and MQ-arithmetic-coded halftone gray-scale planes.
+pub fn decode_jbig2_halftone_region(data: [u8], width: u64, height: u64, is_mmr: bool, template: u8) -> Vec<u8> {
+    if width == 0 || height == 0 { return [] }
+    if is_mmr {
+        match decode_ccitt_g4(data, width, height, true).data {
+            ImgData.Mono1Bit(bits) => return bits,
+            _ => return [],
+        }
+    }
+    decode_jbig2_generic_arith(data, width, height, template, false)
+}
+
 pub fn decode_jbig2_text_region(
     width: u64,
     height: u64,

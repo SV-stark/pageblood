@@ -638,9 +638,178 @@ pub fn parse_progressive_jpeg_scans(data: [u8]) -> Vec<JpegSof2Scan> {
 }
 
 pub fn decode_ccitt_g3_2d(input: [u8], width: u64, height: u64, black_is_1: bool) -> DecodedImage {
-    // Handles CCITT Group 3 2D (K > 0) streams by delegating 2D reference decoding
-    // cleanly via our packed T.6/MMR engine with white-line initial reference.
-    decode_ccitt_g4(input, width, height, black_is_1)
+    // ITU-T T.4 Group 3 2D (K > 0): each row begins with EOL (000000000001) + 1-bit tag:
+    //   tag == 1: 1D Modified Huffman (MH) row
+    //   tag == 0: 2D Modified READ (MR) row relative to previous row (white initial reference)
+    let stride = (width + 7) / 8
+    let packed = Vec.with_capacity<u8>(stride * height)
+    let i: u64 = 0
+    while i < stride * height { packed.push(0); i = i + 1 }
+
+    let ref_line: Vec<u8> = Vec.with_capacity<u8>(width)
+    let cur_line: Vec<u8> = Vec.with_capacity<u8>(width)
+    let wi: u64 = 0
+    while wi < width { ref_line.push(0); cur_line.push(0); wi = wi + 1 }
+
+    let br = BitReader { data: input, pos: 0, bit_pos: 0 }
+    let y: u64 = 0
+    while y < height && br.pos < input.len() {
+        // Consume optional leading EOL (000000000001) and check EOFB/RTC (back-to-back EOLs)
+        let eol_found = false
+        let eol_guard: u64 = 0
+        while eol_guard < 16 && br.pos < input.len() {
+            eol_guard = eol_guard + 1
+            if br_peek(br, 12) == 1 {
+                br_advance(mut br, 12)
+                eol_found = true
+                break
+            }
+            if br_peek(br, 1) == 0 && eol_guard < 12 {
+                br_advance(mut br, 1)
+            } else {
+                break
+            }
+        }
+        if eol_found && br_peek(br, 12) == 1 { break } // RTC/EOFB
+        let tag_1d = if br.pos < input.len() {
+            let t = br_peek(br, 1) == 1
+            br_advance(mut br, 1)
+            t
+        } else {
+            true
+        }
+        // Reset current line buffer
+        let ci: u64 = 0
+        while ci < width { cur_line[ci] = 0; ci = ci + 1 }
+
+        if tag_1d {
+            let x: u64 = 0
+            let is_white = true
+            while x < width && br.pos < input.len() {
+                let run = ccitt_read_run(mut br, is_white)
+                if run < 0 { break }
+                let rlen = run.to_u64()
+                if !is_white {
+                    let k: u64 = 0
+                    while k < rlen && x + k < width {
+                        cur_line[x + k] = 1
+                        k = k + 1
+                    }
+                }
+                x = x + rlen
+                is_white = !is_white
+            }
+        } else {
+            let a0: i64 = -1
+            let color: u8 = 0
+            while a0 < width.to_i64() && br.pos < input.len() {
+                let b1_start: u64 = if a0 < 0 { 0 } else { (a0 + 1).to_u64() }
+                let opp: u8 = 1 - color
+                let b1 = find_changing(ref_line, width, b1_start, opp)
+                if a0 >= 0 && b1 < width && ref_line[a0.to_u64()] == opp {
+                    let first_same = find_changing(ref_line, width, b1_start, color)
+                    b1 = find_changing(ref_line, width, first_same, opp)
+                }
+                let b2 = if b1 < width { find_changing(ref_line, width, b1 + 1, color) } else { width }
+                let p7 = br_peek(br, 7)
+                if (p7 >> 6) == 1 {
+                    br_advance(mut br, 1)
+                    let a1 = b1
+                    let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                    let x = fill_s
+                    while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                    a0 = a1.to_i64()
+                    color = opp
+                } else if (p7 >> 4) == 3 {
+                    br_advance(mut br, 3)
+                    let a1 = if b1 + 1 <= width { b1 + 1 } else { width }
+                    let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                    let x = fill_s
+                    while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                    a0 = a1.to_i64()
+                    color = opp
+                } else if (p7 >> 4) == 2 {
+                    br_advance(mut br, 3)
+                    let a1 = if b1 >= 1 { b1 - 1 } else { 0 }
+                    let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                    let x = fill_s
+                    while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                    a0 = a1.to_i64()
+                    color = opp
+                } else if (p7 >> 3) == 1 {
+                    br_advance(mut br, 4)
+                    let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                    let x = fill_s
+                    while x < b2 && x < width { cur_line[x] = color; x = x + 1 }
+                    a0 = b2.to_i64()
+                } else if (p7 >> 4) == 1 {
+                    br_advance(mut br, 3)
+                    let r1 = ccitt_read_run(mut br, color == 0)
+                    let r2 = ccitt_read_run(mut br, opp == 0)
+                    if r1 < 0 || r2 < 0 { break }
+                    let s0: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                    let a1 = s0 + r1.to_u64()
+                    let a2 = a1 + r2.to_u64()
+                    let x = s0
+                    while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                    let x2 = a1
+                    while x2 < a2 && x2 < width { cur_line[x2] = opp; x2 = x2 + 1 }
+                    a0 = a2.to_i64()
+                } else if (p7 >> 1) == 3 {
+                    br_advance(mut br, 6)
+                    let a1 = if b1 + 2 <= width { b1 + 2 } else { width }
+                    let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                    let x = fill_s
+                    while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                    a0 = a1.to_i64()
+                    color = opp
+                } else if (p7 >> 1) == 2 {
+                    br_advance(mut br, 6)
+                    let a1 = if b1 >= 2 { b1 - 2 } else { 0 }
+                    let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                    let x = fill_s
+                    while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                    a0 = a1.to_i64()
+                    color = opp
+                } else if p7 == 3 {
+                    br_advance(mut br, 7)
+                    let a1 = if b1 + 3 <= width { b1 + 3 } else { width }
+                    let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                    let x = fill_s
+                    while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                    a0 = a1.to_i64()
+                    color = opp
+                } else if p7 == 2 {
+                    br_advance(mut br, 7)
+                    let a1 = if b1 >= 3 { b1 - 3 } else { 0 }
+                    let fill_s: u64 = if a0 < 0 { 0 } else { a0.to_u64() }
+                    let x = fill_s
+                    while x < a1 && x < width { cur_line[x] = color; x = x + 1 }
+                    a0 = a1.to_i64()
+                    color = opp
+                } else {
+                    break
+                }
+            }
+        }
+        // Pack cur_line into output and swap into ref_line
+        let row_off = y * stride
+        let px: u64 = 0
+        while px < width {
+            if cur_line[px] != 0 {
+                let bi = row_off + (px >> 3)
+                packed[bi] = packed[bi] | (1u8 << (7 - (px & 7)).to_u8())
+            }
+            ref_line[px] = cur_line[px]
+            px = px + 1
+        }
+        y = y + 1
+    }
+    if black_is_1 {
+        let j: u64 = 0
+        while j < packed.len() { packed[j] = 255u8 - packed[j]; j = j + 1 }
+    }
+    DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(packed) }
 }
 
 pub fn decode_ccitt_g3_1d_opts(

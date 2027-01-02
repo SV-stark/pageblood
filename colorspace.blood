@@ -324,6 +324,13 @@ pub fn parse_icc_curv_gamma(icc: [u8]) -> f64 {
                             return if mid < 0.28 { 2.2 } else if mid < 0.35 { 1.8 } else { 1.0 }
                         }
                     }
+                } else if tsig == 0x7061_7261 && tlen >= 16 && toff + 16 <= icc.len() { // 'para'
+                    // ICC v4 parametricCurveType: funcType 0 (y = x^g) and 3 (sRGB-like)
+                    let ftype = icc_u16_be(icc, toff + 8)
+                    let g = icc_s15fixed16(icc, toff + 12)
+                    if (ftype == 0 || ftype == 3) && g > 0.05 && g < 10.0 {
+                        return g
+                    }
                 }
             }
         }
@@ -499,12 +506,28 @@ pub fn eval_icc_rgb_with_profile(icc: [u8], r: f64, g: f64, b: f64) -> Color {
 // Fast batch ICC RGB conversion: parses the ICC tag table once and uses a
 // 256-entry gamma LUT for the TRC+matrix path instead of re-parsing per pixel.
 pub fn apply_icc_rgb_inplace(icc: [u8], mut rgb: Vec<u8>) {
+    apply_icc_rgb_with_intent(icc, mut rgb, 0)
+}
+
+// Rendering-intent-aware batch ICC RGB conversion:
+// intent 0 = Perceptual (A2B0), 1/3 = Colorimetric (A2B1 -> A2B0), 2 = Saturation (A2B2 -> A2B0).
+// Uses trilinear interpolation for both 8-bit mft1 and 16-bit mft2 CLUTs.
+pub fn apply_icc_rgb_with_intent(icc: [u8], mut rgb: Vec<u8>, intent: u8) {
     let total = rgb.len()
     if total < 3 { return }
-    // Check once for mft2/mft1 CLUT in A2B0
+    let preferred_sig: u64 = if intent == 1 || intent == 3 {
+        0x4132_4231 // 'A2B1'
+    } else if intent == 2 {
+        0x4132_4232 // 'A2B2'
+    } else {
+        0x4132_4230 // 'A2B0'
+    }
     let clut_kind: u8 = 0 // 0=none, 1=mft1, 2=mft2
     let clut_off: u64 = 0
     let grid: u64 = 0
+    let fallback_kind: u8 = 0
+    let fallback_off: u64 = 0
+    let fallback_grid: u64 = 0
     if icc.len() >= 132 {
         let tag_count = icc_u32_be(icc, 128)
         let lim = if tag_count > 64 { 64 } else { tag_count }
@@ -512,11 +535,15 @@ pub fn apply_icc_rgb_inplace(icc: [u8], mut rgb: Vec<u8>) {
         while ti < lim && clut_kind == 0 {
             let off = 132 + ti * 12
             if off + 12 > icc.len() { break }
-            if icc_u32_be(icc, off) == 0x4132_4230 {
+            let ttag = icc_u32_be(icc, off)
+            if ttag == preferred_sig || ttag == 0x4132_4230 {
                 let toff = icc_u32_be(icc, off + 4)
                 let tlen = icc_u32_be(icc, off + 8)
                 if tlen >= 56 && toff <= icc.len() && tlen <= icc.len() - toff {
                     let sig = icc_u32_be(icc, toff)
+                    let found_kind: u8 = 0
+                    let found_off: u64 = 0
+                    let found_grid: u64 = 0
                     if sig == 0x6D66_7432 {
                         let in_ch = icc[toff + 8].to_u64()
                         let out_ch = icc[toff + 9].to_u64()
@@ -526,9 +553,9 @@ pub fn apply_icc_rgb_inplace(icc: [u8], mut rgb: Vec<u8>) {
                             let co = toff + 52 + 3 * in_ent * 2
                             let cl = g * g * g * 3 * 2
                             if co <= icc.len() && cl <= icc.len() - co {
-                                clut_kind = 2
-                                clut_off = co
-                                grid = g
+                                found_kind = 2
+                                found_off = co
+                                found_grid = g
                             }
                         }
                     } else if sig == 0x6D66_7431 {
@@ -539,10 +566,21 @@ pub fn apply_icc_rgb_inplace(icc: [u8], mut rgb: Vec<u8>) {
                             let co = toff + 48 + 3 * 256
                             let cl = g * g * g * 3
                             if co <= icc.len() && cl <= icc.len() - co {
-                                clut_kind = 1
-                                clut_off = co
-                                grid = g
+                                found_kind = 1
+                                found_off = co
+                                found_grid = g
                             }
+                        }
+                    }
+                    if found_kind > 0 {
+                        if ttag == preferred_sig {
+                            clut_kind = found_kind
+                            clut_off = found_off
+                            grid = found_grid
+                        } else if fallback_kind == 0 {
+                            fallback_kind = found_kind
+                            fallback_off = found_off
+                            fallback_grid = found_grid
                         }
                     }
                 }
@@ -550,21 +588,53 @@ pub fn apply_icc_rgb_inplace(icc: [u8], mut rgb: Vec<u8>) {
             ti = ti + 1
         }
     }
+    if clut_kind == 0 && fallback_kind > 0 {
+        clut_kind = fallback_kind
+        clut_off = fallback_off
+        grid = fallback_grid
+    }
+    if clut_kind == 0 {
+        if apply_icc_rgb_mab_mba(icc, mut rgb, preferred_sig) { return }
+        if preferred_sig != 0x4132_4230 && apply_icc_rgb_mab_mba(icc, mut rgb, 0x4132_4230) { return }
+    }
     if clut_kind == 2 {
         let gm1 = (grid - 1).to_f64() / 255.0
         let inv = 255.0 / 65535.0
         let pi: u64 = 0
         while pi + 2 < total {
-            let ri = (rgb[pi].to_f64() * gm1 + 0.5).to_u64()
-            let gi = (rgb[pi + 1].to_f64() * gm1 + 0.5).to_u64()
-            let bi = (rgb[pi + 2].to_f64() * gm1 + 0.5).to_u64()
-            if ri >= grid { ri = grid - 1 }
-            if gi >= grid { gi = grid - 1 }
-            if bi >= grid { bi = grid - 1 }
-            let idx = clut_off + ((ri * grid + gi) * grid + bi) * 6
-            rgb[pi] = (icc_u16_be(icc, idx).to_f64() * inv + 0.5).to_u8()
-            rgb[pi + 1] = (icc_u16_be(icc, idx + 2).to_f64() * inv + 0.5).to_u8()
-            rgb[pi + 2] = (icc_u16_be(icc, idx + 4).to_f64() * inv + 0.5).to_u8()
+            let fx = rgb[pi].to_f64() * gm1
+            let fy = rgb[pi + 1].to_f64() * gm1
+            let fz = rgb[pi + 2].to_f64() * gm1
+            let r0 = fx.to_u64(); let g0 = fy.to_u64(); let b0 = fz.to_u64()
+            if r0 >= grid { r0 = grid - 1 }
+            if g0 >= grid { g0 = grid - 1 }
+            if b0 >= grid { b0 = grid - 1 }
+            let r1 = if r0 + 1 < grid { r0 + 1 } else { r0 }
+            let g1 = if g0 + 1 < grid { g0 + 1 } else { g0 }
+            let b1 = if b0 + 1 < grid { b0 + 1 } else { b0 }
+            let tx = fx - r0.to_f64(); let ty = fy - g0.to_f64(); let tz = fz - b0.to_f64()
+            let ix = 1.0 - tx; let iy = 1.0 - ty; let iz = 1.0 - tz
+            let w000 = ix * iy * iz; let w001 = ix * iy * tz
+            let w010 = ix * ty * iz; let w011 = ix * ty * tz
+            let w100 = tx * iy * iz; let w101 = tx * iy * tz
+            let w110 = tx * ty * iz; let w111 = tx * ty * tz
+            let i000 = clut_off + ((r0 * grid + g0) * grid + b0) * 6
+            let i001 = clut_off + ((r0 * grid + g0) * grid + b1) * 6
+            let i010 = clut_off + ((r0 * grid + g1) * grid + b0) * 6
+            let i011 = clut_off + ((r0 * grid + g1) * grid + b1) * 6
+            let i100 = clut_off + ((r1 * grid + g0) * grid + b0) * 6
+            let i101 = clut_off + ((r1 * grid + g0) * grid + b1) * 6
+            let i110 = clut_off + ((r1 * grid + g1) * grid + b0) * 6
+            let i111 = clut_off + ((r1 * grid + g1) * grid + b1) * 6
+            let cr = icc_u16_be(icc, i000).to_f64()*w000 + icc_u16_be(icc, i001).to_f64()*w001 + icc_u16_be(icc, i010).to_f64()*w010 + icc_u16_be(icc, i011).to_f64()*w011 + icc_u16_be(icc, i100).to_f64()*w100 + icc_u16_be(icc, i101).to_f64()*w101 + icc_u16_be(icc, i110).to_f64()*w110 + icc_u16_be(icc, i111).to_f64()*w111
+            let cg = icc_u16_be(icc, i000 + 2).to_f64()*w000 + icc_u16_be(icc, i001 + 2).to_f64()*w001 + icc_u16_be(icc, i010 + 2).to_f64()*w010 + icc_u16_be(icc, i011 + 2).to_f64()*w011 + icc_u16_be(icc, i100 + 2).to_f64()*w100 + icc_u16_be(icc, i101 + 2).to_f64()*w101 + icc_u16_be(icc, i110 + 2).to_f64()*w110 + icc_u16_be(icc, i111 + 2).to_f64()*w111
+            let cb = icc_u16_be(icc, i000 + 4).to_f64()*w000 + icc_u16_be(icc, i001 + 4).to_f64()*w001 + icc_u16_be(icc, i010 + 4).to_f64()*w010 + icc_u16_be(icc, i011 + 4).to_f64()*w011 + icc_u16_be(icc, i100 + 4).to_f64()*w100 + icc_u16_be(icc, i101 + 4).to_f64()*w101 + icc_u16_be(icc, i110 + 4).to_f64()*w110 + icc_u16_be(icc, i111 + 4).to_f64()*w111
+            let r8 = (cr * inv + 0.5).to_i64()
+            let g8 = (cg * inv + 0.5).to_i64()
+            let b8 = (cb * inv + 0.5).to_i64()
+            rgb[pi] = if r8 < 0 { 0u8 } else if r8 > 255 { 255u8 } else { r8.to_u8() }
+            rgb[pi + 1] = if g8 < 0 { 0u8 } else if g8 > 255 { 255u8 } else { g8.to_u8() }
+            rgb[pi + 2] = if b8 < 0 { 0u8 } else if b8 > 255 { 255u8 } else { b8.to_u8() }
             pi = pi + 3
         }
         return
@@ -860,4 +930,187 @@ pub fn expand_indexed_image(
         y = y + 1
     }
     DecodedImage { width: width, height: height, data: ImgData.Rgb8(out) }
+}
+
+// Inspect an ICC profile for a B2A* reverse LUT tag matching rendering `intent`:
+// intent 0 = B2A0 (Perceptual), 1/3 = B2A1 (Colorimetric), 2 = B2A2 (Saturation).
+// Returns 1 = mft1 (8-bit), 2 = mft2 (16-bit), 3 = mBA (v4 multi-stage), 0 = absent.
+pub fn parse_icc_b2a_tag_kind(icc: [u8], intent: u8) -> u64 {
+    let want: u64 = if intent == 1 || intent == 3 {
+        0x4232_4131 // 'B2A1'
+    } else if intent == 2 {
+        0x4232_4132 // 'B2A2'
+    } else {
+        0x4232_4130 // 'B2A0'
+    }
+    let k = parse_icc_mab_mba_kind(icc, want)
+    if k > 0 { return k }
+    parse_icc_mab_mba_kind(icc, 0x4232_4130)
+}
+
+// Inspect an ICC tag `tag_sig` for LUT encoding kind:
+// Returns 1 = mft1, 2 = mft2, 3 = mAB / mBA multi-stage, 0 = absent.
+pub fn parse_icc_mab_mba_kind(icc: [u8], tag_sig: u64) -> u64 {
+    if icc.len() < 132 { return 0 }
+    let tag_count = icc_u32_be(icc, 128)
+    let lim = if tag_count > 64 { 64 } else { tag_count }
+    let i: u64 = 0
+    while i < lim {
+        let off = 132 + i * 12
+        if off + 12 > icc.len() { break }
+        if icc_u32_be(icc, off) == tag_sig {
+            let toff = icc_u32_be(icc, off + 4)
+            let tlen = icc_u32_be(icc, off + 8)
+            if tlen >= 32 && toff <= icc.len() && tlen <= icc.len() - toff {
+                let sig = icc_u32_be(icc, toff)
+                if sig == 0x6D66_7431 { return 1 } // 'mft1'
+                if sig == 0x6D66_7432 { return 2 } // 'mft2'
+                if sig == 0x6D41_4220 || sig == 0x6D42_4120 { return 3 } // 'mAB ' / 'mBA '
+            }
+        }
+        i = i + 1
+    }
+    0
+}
+
+// Bradford chromatic adaptation transform from CIE D50 PCS white point to D65.
+pub fn icc_chromatic_adapt_d50_to_d65(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let ax =  0.9555766 * x - 0.0230393 * y + 0.0631636 * z
+    let ay = -0.0282895 * x + 1.0099416 * y + 0.0210077 * z
+    let az =  0.0122982 * x - 0.0204830 * y + 1.3299098 * z
+    (ax, ay, az)
+}
+
+// ISO 18619 linear Black-Point Compensation mapping [src_black, 1] -> [dst_black, 1].
+pub fn icc_apply_bpc(v: f64, src_black: f64, dst_black: f64) -> f64 {
+    let sb = clamp01(src_black)
+    let db = clamp01(dst_black)
+    if sb >= 0.9999 { return clamp01(v) }
+    let scale = (1.0 - db) / (1.0 - sb)
+    clamp01(db + (v - sb) * scale)
+}
+
+// Apply an ICC v4 multi-stage 'mAB ' or 'mBA ' (lutAToBType / lutBToAType) 3->3 LUT tag
+// (3x3 matrix + 3x1 offset + optional 8-bit/16-bit trilinear CLUT). Returns true if applied.
+pub fn apply_icc_rgb_mab_mba(icc: [u8], mut rgb: Vec<u8>, tag_sig: u64) -> bool {
+    if icc.len() < 132 || rgb.len() < 3 { return false }
+    let tag_count = icc_u32_be(icc, 128)
+    let lim = if tag_count > 64 { 64 } else { tag_count }
+    let toff: u64 = 0
+    let tlen: u64 = 0
+    let found = false
+    let ti: u64 = 0
+    while ti < lim {
+        let off = 132 + ti * 12
+        if off + 12 > icc.len() { break }
+        if icc_u32_be(icc, off) == tag_sig {
+            let co = icc_u32_be(icc, off + 4)
+            let cl = icc_u32_be(icc, off + 8)
+            if cl >= 32 && co <= icc.len() && cl <= icc.len() - co {
+                let sig = icc_u32_be(icc, co)
+                if sig == 0x6D41_4220 || sig == 0x6D42_4120 {
+                    toff = co; tlen = cl; found = true; break
+                }
+            }
+        }
+        ti = ti + 1
+    }
+    if !found { return false }
+    let in_ch = icc[toff + 8].to_u64()
+    let out_ch = icc[toff + 9].to_u64()
+    if in_ch != 3 || out_ch != 3 { return false }
+    let mat_rel = icc_u32_be(icc, toff + 16)
+    let clut_rel = icc_u32_be(icc, toff + 24)
+    let applied = false
+
+    // Stage 1: optional CLUT (grid[3], precision byte at +16, data at +20)
+    if clut_rel > 0 && clut_rel + 20 <= tlen {
+        let cbase = toff + clut_rel
+        let g0 = icc[cbase].to_u64()
+        let g1 = icc[cbase + 1].to_u64()
+        let g2 = icc[cbase + 2].to_u64()
+        let prec = icc[cbase + 16].to_u64()
+        if g0 >= 2 && g0 <= 33 && g1 == g0 && g2 == g0 && (prec == 1 || prec == 2) {
+            let cdata = cbase + 20
+            let need = g0 * g0 * g0 * 3 * prec
+            if cdata <= icc.len() && need <= icc.len() - cdata {
+                let gm1 = (g0 - 1).to_f64() / 255.0
+                let inv = if prec == 2 { 255.0 / 65535.0 } else { 1.0 }
+                let step = 3 * prec
+                let pi: u64 = 0
+                while pi + 2 < rgb.len() {
+                    let fx = rgb[pi].to_f64() * gm1
+                    let fy = rgb[pi + 1].to_f64() * gm1
+                    let fz = rgb[pi + 2].to_f64() * gm1
+                    let r0 = fx.to_u64(); let c0 = fy.to_u64(); let b0 = fz.to_u64()
+                    if r0 >= g0 { r0 = g0 - 1 }
+                    if c0 >= g0 { c0 = g0 - 1 }
+                    if b0 >= g0 { b0 = g0 - 1 }
+                    let r1 = if r0 + 1 < g0 { r0 + 1 } else { r0 }
+                    let c1 = if c0 + 1 < g0 { c0 + 1 } else { c0 }
+                    let b1 = if b0 + 1 < g0 { b0 + 1 } else { b0 }
+                    let tx = fx - r0.to_f64(); let ty = fy - c0.to_f64(); let tz = fz - b0.to_f64()
+                    let ix = 1.0 - tx; let iy = 1.0 - ty; let iz = 1.0 - tz
+                    let w000 = ix * iy * iz; let w001 = ix * iy * tz
+                    let w010 = ix * ty * iz; let w011 = ix * ty * tz
+                    let w100 = tx * iy * iz; let w101 = tx * iy * tz
+                    let w110 = tx * ty * iz; let w111 = tx * ty * tz
+                    let i000 = cdata + ((r0 * g0 + c0) * g0 + b0) * step
+                    let i001 = cdata + ((r0 * g0 + c0) * g0 + b1) * step
+                    let i010 = cdata + ((r0 * g0 + c1) * g0 + b0) * step
+                    let i011 = cdata + ((r0 * g0 + c1) * g0 + b1) * step
+                    let i100 = cdata + ((r1 * g0 + c0) * g0 + b0) * step
+                    let i101 = cdata + ((r1 * g0 + c0) * g0 + b1) * step
+                    let i110 = cdata + ((r1 * g0 + c1) * g0 + b0) * step
+                    let i111 = cdata + ((r1 * g0 + c1) * g0 + b1) * step
+                    let ch: u64 = 0
+                    while ch < 3 {
+                        let o = ch * prec
+                        let val: f64 = if prec == 2 {
+                            icc_u16_be(icc, i000 + o).to_f64()*w000 + icc_u16_be(icc, i001 + o).to_f64()*w001 + icc_u16_be(icc, i010 + o).to_f64()*w010 + icc_u16_be(icc, i011 + o).to_f64()*w011 + icc_u16_be(icc, i100 + o).to_f64()*w100 + icc_u16_be(icc, i101 + o).to_f64()*w101 + icc_u16_be(icc, i110 + o).to_f64()*w110 + icc_u16_be(icc, i111 + o).to_f64()*w111
+                        } else {
+                            icc[i000 + o].to_f64()*w000 + icc[i001 + o].to_f64()*w001 + icc[i010 + o].to_f64()*w010 + icc[i011 + o].to_f64()*w011 + icc[i100 + o].to_f64()*w100 + icc[i101 + o].to_f64()*w101 + icc[i110 + o].to_f64()*w110 + icc[i111 + o].to_f64()*w111
+                        }
+                        let v8 = (val * inv + 0.5).to_i64()
+                        rgb[pi + ch] = if v8 < 0 { 0u8 } else if v8 > 255 { 255u8 } else { v8.to_u8() }
+                        ch = ch + 1
+                    }
+                    pi = pi + 3
+                }
+                applied = true
+            }
+        }
+    }
+
+    // Stage 2: optional 3x3 matrix + 3x1 offset (12 s15Fixed16 numbers = 48 bytes)
+    if mat_rel > 0 && mat_rel + 48 <= tlen {
+        let mb = toff + mat_rel
+        let e00 = icc_s15fixed16(icc, mb)
+        let e01 = icc_s15fixed16(icc, mb + 4)
+        let e02 = icc_s15fixed16(icc, mb + 8)
+        let e10 = icc_s15fixed16(icc, mb + 12)
+        let e11 = icc_s15fixed16(icc, mb + 16)
+        let e12 = icc_s15fixed16(icc, mb + 20)
+        let e20 = icc_s15fixed16(icc, mb + 24)
+        let e21 = icc_s15fixed16(icc, mb + 28)
+        let e22 = icc_s15fixed16(icc, mb + 32)
+        let o0 = icc_s15fixed16(icc, mb + 36)
+        let o1 = icc_s15fixed16(icc, mb + 40)
+        let o2 = icc_s15fixed16(icc, mb + 44)
+        let pi: u64 = 0
+        while pi + 2 < rgb.len() {
+            let r = rgb[pi].to_f64() / 255.0
+            let g = rgb[pi + 1].to_f64() / 255.0
+            let b = rgb[pi + 2].to_f64() / 255.0
+            let nr = clamp01(e00 * r + e01 * g + e02 * b + o0)
+            let ng = clamp01(e10 * r + e11 * g + e12 * b + o1)
+            let nb = clamp01(e20 * r + e21 * g + e22 * b + o2)
+            rgb[pi] = (nr * 255.0 + 0.5).to_u8()
+            rgb[pi + 1] = (ng * 255.0 + 0.5).to_u8()
+            rgb[pi + 2] = (nb * 255.0 + 0.5).to_u8()
+            pi = pi + 3
+        }
+        applied = true
+    }
+    applied
 }
