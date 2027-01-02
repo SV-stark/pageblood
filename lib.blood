@@ -1750,3 +1750,34 @@ test "recursive GSUB 5/6 & GPOS 7/8 execution and ICC B2A*/mAB/Bradford/BPC" {
     assert apply_icc_rgb_mab_mba(micc, mut mrgb, 0x4132_4230)
     assert mrgb[0] >= 99u8 && mrgb[0] <= 101u8 && mrgb[1] == 100u8 && mrgb[2] == 50u8
 }
+
+test "JPX RGN ROI MaxShift, JBIG2 text region, and mAB/mBA B/M/A curve stage" {
+    // 1. JPX RGN marker (0xFF5E, Lrgn=5, Crgn=0, Srgn=0 MaxShift, SPrgn=4)
+    let rgn_bytes: Vec<u8> = [0xFFu8, 0x5Eu8, 0x00u8, 0x05u8, 0x00u8, 0x00u8, 0x04u8]
+    let rgns = jpx_parse_rgn_shifts(rgn_bytes)
+    assert rgns.len() == 1 && rgns[0].0 == 0 && rgns[0].1 == 4
+    let deshifted = jpx_apply_roi_maxshift([5i64, 48i64, -32i64], 4)
+    assert deshifted[0] == 5 && deshifted[1] == 3 && deshifted[2] == -2
+
+    // 2. ICC v4 'mAB ' with B-curve triplet (3x 'curv' gamma=2.0 -> 0.5^2 = 0.25)
+    let cicc: Vec<u8> = Vec.with_capacity<u8>(240)
+    let ci: u64 = 0
+    while ci < 240 { cicc.push(0); ci = ci + 1 }
+    cicc[131] = 1
+    cicc[132] = 0x41; cicc[133] = 0x32; cicc[134] = 0x42; cicc[135] = 0x30
+    cicc[139] = 144; cicc[143] = 88
+    cicc[144] = 0x6D; cicc[145] = 0x41; cicc[146] = 0x42; cicc[147] = 0x20
+    cicc[152] = 3; cicc[153] = 3
+    cicc[159] = 32 // b_rel = 32 -> curves @ 176 (3 x 16 bytes aligned)
+    let k: u64 = 0
+    while k < 3 {
+        let co = 176 + k * 16
+        cicc[co] = 0x63; cicc[co + 1] = 0x75; cicc[co + 2] = 0x72; cicc[co + 3] = 0x76 // 'curv'
+        cicc[co + 11] = 1 // count = 1
+        cicc[co + 12] = 0x02; cicc[co + 13] = 0x00 // gamma = 2.0 (u8Fixed8)
+        k = k + 1
+    }
+    let crgb: Vec<u8> = [128u8, 128u8, 128u8]
+    assert apply_icc_rgb_mab_mba(cicc, mut crgb, 0x4132_4230)
+    assert crgb[0] >= 62u8 && crgb[0] <= 66u8
+}

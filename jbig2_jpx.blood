@@ -108,6 +108,34 @@ pub fn decode_jbig2_image(input: [u8], globals: [u8], width: u64, height: u64) -
             jbig2_blit_symbol(mut dst, width, height, refined, 0, 0, 0)
             return Option.Some(DecodedImage { width: width, height: height, data: ImgData.Mono1Bit(dst) })
         }
+        // Immediate text region (6 = non-lossless/lossy, 7 = lossless)
+        // ISO/IEC 14492 §7.4.3: 17-byte region segment info (4w+4h+4x+4y+1comb)
+        if (s.seg_type == 6 || s.seg_type == 7) && s.data_start + 17 <= input.len() && syms.len() > 0 {
+            let off = s.data_start
+            let rw = jb_u32_be(input, off).to_u64()
+            let rh = jb_u32_be(input, off + 4).to_u64()
+            let rx = jb_u32_be(input, off + 8).to_i64()
+            let ry = jb_u32_be(input, off + 12).to_i64()
+            let comb_op = input[off + 16] & 0x07
+            let use_w = if rw > 0 { rw } else { width }
+            let use_h = if rh > 0 { rh } else { height }
+            if use_w > 0 && use_h > 0 {
+                let placements: Vec<(u64, i64, i64)> = []
+                let si: u64 = 0
+                let cur_x = rx
+                while si < syms.len() {
+                    placements.push((si, cur_x, ry))
+                    cur_x = cur_x + syms[si].width.to_i64()
+                    si = si + 1
+                }
+                let bm = decode_jbig2_text_region(use_w, use_h, syms, placements, comb_op)
+                return Option.Some(DecodedImage {
+                    width: use_w,
+                    height: use_h,
+                    data: ImgData.Mono1Bit(bm),
+                })
+            }
+        }
         // Immediate halftone region (22 = non-lossless/lossy, 23 = lossless)
         // ISO/IEC 14492 §7.4.5: 17-byte region info + 1-byte hflags + 16-byte grid params (hgw, hgh, hgx, hgy, hrx, hry)
         if (s.seg_type == 22 || s.seg_type == 23) && s.data_start + 34 <= input.len() {

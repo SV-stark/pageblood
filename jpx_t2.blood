@@ -610,18 +610,21 @@ pub fn jpx_decode_tile_packets(
     let max_layers = if h.num_layers > 0 && h.num_layers <= 64 { h.num_layers } else { 1 }
     let li: u64 = 0
     let done = false
-    // Both LRCP (0) and RLCP (1) iterate over packets of (res, comp, layer).
-    // For RLCP: outer res, middle layer, inner comp. For LRCP: outer layer, middle res, inner comp.
-    let outer_lim = if h.prog_order == 1 { num_res } else { max_layers }
-    let mid_lim = if h.prog_order == 1 { max_layers } else { num_res }
+    // Support all 5 ISO/IEC 15444-1 §B.12 progression orders (single precinct per res):
+    //   0=LRCP (layer, res, comp)   1=RLCP (res, layer, comp)
+    //   2=RPCL (res, comp, layer)   3=PCRL / 4=CPRL (comp, res, layer)
+    let outer_lim = if h.prog_order == 1 || h.prog_order == 2 { num_res } else if h.prog_order == 3 || h.prog_order == 4 { num_comp } else { max_layers }
+    let mid_lim = if h.prog_order == 1 { max_layers } else if h.prog_order == 2 { num_comp } else { num_res }
+    let inner_lim = if h.prog_order == 2 || h.prog_order == 3 || h.prog_order == 4 { max_layers } else { num_comp }
     let oi: u64 = 0
     while oi < outer_lim && !done {
         let mi: u64 = 0
         while mi < mid_lim && !done {
-            let res = if h.prog_order == 1 { oi } else { mi }
-            let layer = if h.prog_order == 1 { mi } else { oi }
-            let comp: u64 = 0
-            while comp < num_comp && !done {
+            let ii: u64 = 0
+            while ii < inner_lim && !done {
+                let res = if h.prog_order == 1 || h.prog_order == 2 { oi } else { mi }
+                let layer = if h.prog_order == 0 { oi } else if h.prog_order == 1 { mi } else { ii }
+                let comp = if h.prog_order == 3 || h.prog_order == 4 { oi } else if h.prog_order == 2 { mi } else { ii }
                 if pr.pos >= pr.data.len() { done = true; break }
                 // Zero-length packet bit (§B.10.3)
                 let non_empty = jpx_pkt_read_bit(mut pr)
@@ -680,7 +683,7 @@ pub fn jpx_decode_tile_packets(
                 } else {
                     jpx_pkt_align_byte(mut pr)
                 }
-                comp = comp + 1
+                ii = ii + 1
             }
             mi = mi + 1
         }
@@ -688,6 +691,54 @@ pub fn jpx_decode_tile_packets(
     }
     let _ = li
     cbs
+}
+
+// Parse ISO/IEC 15444-1 §A.6.3 RGN (0xFF5E) ROI MaxShift marker segments.
+// Returns Vec of (comp_idx, roi_shift) pairs.
+pub fn jpx_parse_rgn_shifts(data: [u8]) -> Vec<(u64, u8)> {
+    let out: Vec<(u64, u8)> = []
+    let p: u64 = 0
+    while p + 6 <= data.len() {
+        if data[p] == 0xFF && data[p + 1] == 0x5E {
+            let mlen = ((data[p + 2].to_u64() << 8) | data[p + 3].to_u64())
+            if mlen >= 5 && p + 2 + mlen <= data.len() {
+                let comp_idx: u64 = if mlen >= 6 {
+                    ((data[p + 4].to_u64() << 8) | data[p + 5].to_u64())
+                } else {
+                    data[p + 4].to_u64()
+                }
+                let style_off = if mlen >= 6 { p + 6 } else { p + 5 }
+                if style_off + 1 < data.len() && data[style_off] == 0 { // style 0 = MaxShift
+                    out.push((comp_idx, data[style_off + 1]))
+                }
+            }
+            p = p + 2 + mlen
+        } else {
+            p = p + 1
+        }
+    }
+    out
+}
+
+// Inverse ISO/IEC 15444-1 §H.1 MaxShift ROI de-shifting on decoded subband coefficients.
+pub fn jpx_apply_roi_maxshift(coeffs: [i64], roi_shift: u8) -> Vec<i64> {
+    if roi_shift == 0 || roi_shift >= 31 { return coeffs.to_vec() }
+    let rs = roi_shift.to_i64()
+    let thresh: i64 = 1i64 << rs
+    let out: Vec<i64> = Vec.with_capacity<i64>(coeffs.len())
+    let i: u64 = 0
+    while i < coeffs.len() {
+        let v = coeffs[i]
+        let av = if v < 0 { -v } else { v }
+        if av >= thresh {
+            let scaled = av >> rs
+            out.push(if v < 0 { -scaled } else { scaled })
+        } else {
+            out.push(v)
+        }
+        i = i + 1
+    }
+    out
 }
 
 // ============================================================
